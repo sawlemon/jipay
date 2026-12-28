@@ -30,6 +30,11 @@ similar fake names). No real accounts, amounts, or UPI IDs are shown.
   A payment is only a claim until the recipient confirms it arrived.
 - Balances and settle-up transfers are computed per group; Expenses shows
   action cards only when you must act.
+- Archived groups are not listed on Home. A single **Archived · N** pill at
+  the foot of Home (shown only when archived groups exist) opens a separate
+  Archived page; opening a group there shows it read-only with a
+  **Restore group** button (group creator only, or any member if the
+  creator account is gone). All other writes stay closed while archived.
 - Accounts are phone + PIN (scrypt-hashed). Deleting an account needs your PIN,
   retires your memberships (your groups and history stay for everyone else),
   and is refused while you have open balances or pending payment claims.
@@ -40,7 +45,8 @@ Native iOS-style grouped UI (design A): light/dark themes following the device
 by default, with a remembered sun/moon toggle; slide transitions; mounted
 Chat/Expenses tabs; floating glass bottom bars; touch targets of at least 44px
 with primary actions in the bottom thumb zone. The app stays a 430px phone
-column on iPad and desktop.
+column on iPad and desktop. The Archived pill sits in normal flow at the foot
+of Home, clear of the sticky tab bar.
 
 ## Run locally
 
@@ -163,7 +169,7 @@ So deploying a merge is two steps: merge here, wait for the image build, then
 bump the digest pin in homelab and merge that PR. Rollback is reverting the pin
 (the database file format is unchanged).
 
-Current pin (iOS redesign, PR #1): `sha256:a37e72ea89e15393530125c197b4650ea4db753df88cd6dd6636da8b4ac0cca8`
+Current pin (archived-pill overlap fix, PR #7): `sha256:63803b22570077a4f2200a20ec4e10aef883b42efa4548c6d575d3d12d2852fe`
 
 > Older deployments pinned that digest ran one member container plus a
 > separate admin container (`SPLIT_ROLE=admin`). The admin container and
