@@ -49,7 +49,7 @@ function loginScreen() {
       h("p", { class: "login-sub" }, "Split bills with friends and pay with any UPI app."),
       h("label", { class: "field" }, "Phone number", phone),
       h("label", { class: "field" }, "PIN", pin), go,
-      h("p", { class: "fine", style: "margin-top:20px;text-align:center" }, "Forgot your PIN? Ask the organiser for a reset link. New here? Ask them for the signup link.")));
+      h("p", { class: "fine", style: "margin-top:20px;text-align:center" }, "Forgot your PIN? Ask the server operator for a reset link. New here? Ask them for the signup link.")));
 }
 
 function accountFields(phoneValue) {
@@ -280,7 +280,7 @@ function infoScreen(g) {
         friends ? actionRow("link", "Invite with link", "They join from it, signing up if they're new", invite) : null,
         members.map((m) => h("li", {}, h("button", { class: "item", type: "button", onclick: () => tap(m) }, avatar(m),
           h("span", { class: "name" }, m.id === g.me ? "You" : m.name,
-            m.creator || m.is_owner ? h("span", { class: "tag" }, m.is_owner ? "Organiser" : "Made the group") : null,
+            m.creator ? h("span", { class: "tag" }, "Made the group") : null,
             h("small", {}, m.upi || "No UPI ID"))))), invited),
       h("p", { class: "fine", style: "margin-top:18px" }, friends
         ? "Pay each other directly. When someone says they paid you, confirm it once the money is in your account."
@@ -321,11 +321,11 @@ function meScreen() {
     h("h3", { class: "sec" }, "Phone number"),
     h("label", { class: "field" }, "Your login",
       h("input", { type: "tel", class: "locked", value: p.phone.replace(/(\d{5})(\d{5})/, "$1 $2"), readonly: true, tabindex: "-1" })),
-    h("p", { class: "fine" }, "This is how JiPay knows it's you. To change it, ask the organiser."),
+    h("p", { class: "fine" }, "This is how JiPay knows it's you. To change it, ask the server operator."),
     h("h3", { class: "sec" }, "PIN"),
     h("label", { class: "field" }, "Current PIN", oldPin), h("label", { class: "field" }, "New PIN", pin), h("label", { class: "field" }, "New PIN again", pin2), change,
     h("div", { class: "danger-zone" },
-      h("p", { class: "fine" }, "Deleting removes your login. Your groups, expenses and history stay for everyone else, and your place in each group is handed to the organiser. Open money still has to be settled first."),
+      h("p", { class: "fine" }, "Deleting removes your login. Your groups, expenses and history stay for everyone else. Open money still has to be settled first."),
       h("button", { class: "btn delete-account", onclick: deleteAccount }, "Delete account"),
       h("button", { class: "btn danger", style: "margin-top:10px", onclick: logout }, "Log out")));
 }
@@ -338,7 +338,7 @@ async function logout() {
 }
 
 async function deleteAccount() {
-  const pin = prompt("Enter your PIN to delete your account. This cannot be undone. Your groups and history stay; your place goes to the organiser.");
+  const pin = prompt("Enter your PIN to delete your account. This cannot be undone. Your groups and history stay for everyone else.");
   if (pin === null) return;
   try {
     await api(BASE, "me.delete", { pin });
@@ -353,7 +353,7 @@ async function deleteAccount() {
 
 function groupCtx(g) {
   const ctx = {
-    base: BASE, admin: false, state: g, me: g.me, back: "#", appUrl: location.origin,
+    base: BASE, state: g, me: g.me, back: "#", appUrl: location.origin,
     path: (sub) => `#g/${g.id}` + (sub ? "/" + sub : ""),
     menu: [["Group info", () => { location.hash = `#g/${g.id}/info`; }], ["Profile", () => { location.hash = "#me"; }]],
     async act(action, body, done, after) {
