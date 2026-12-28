@@ -40,41 +40,67 @@ function ownerSetup() {
 function groupRow(g) {
   const names = g.members.filter((m) => !m.removed).map((m) => m.name).join(", ");
   const owed = g.balances[g.owner].net;
-  return h("li", {}, h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
-    h("span", { class: "name" }, g.name, h("small", {}, names)),
-    owed ? h("span", { class: "val " + (owed > 0 ? "pos" : "neg") }, rupees(Math.abs(owed)), h("small", {}, owed > 0 ? "you're owed" : "you owe")) : null));
+  return h("li", { "data-group-row": `${g.name} ${names}`.toLowerCase() },
+    h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
+      h("span", { class: "name" }, g.name, h("small", {}, names)),
+      owed ? h("span", { class: "val " + (owed > 0 ? "pos" : "neg") }, rupees(Math.abs(owed)), h("small", {}, owed > 0 ? "you're owed" : "you owe")) : null));
 }
 
 let showArchived = false;
 function home() {
   const active = data.groups.filter((g) => !g.archived), archived = data.groups.filter((g) => g.archived);
-  return h("div", { class: "screen" }, topBar(null, h("h1", {}, "JiPay"), menuButton([["People", () => { location.hash = "#people"; }], ["Your UPI ID", () => { location.hash = "#you"; }]], "settings", "Settings")),
+  const query = h("input", { type: "search", placeholder: "Search groups", "aria-label": "Search groups" });
+  const noResults = h("p", { class: "intro", hidden: true }, "No groups match your search.");
+  query.addEventListener("input", () => {
+    const q = query.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll("[data-group-row]").forEach((row) => {
+      row.hidden = !!q && !row.dataset.groupRow.includes(q);
+      if (!row.hidden) visible++;
+    });
+    noResults.hidden = !(q && active.length && visible === 0);
+  });
+  return h("div", { class: "screen" },
+    largeHeader("JiPay"),
     h("div", { class: "body" },
-      h("ul", { class: "list" }, h("li", {}, h("a", { href: "#people" }, h("span", { class: "gav" }, h("span", { style: "background:#455a64" }, "👥")),
-        h("span", { class: "name" }, "People", h("small", {}, `${plural(data.people.length, "account")} · signup link, PIN resets`)), icon("next")))),
+      h("label", { class: "searchbar" }, icon("search"), query),
+      h("ul", { class: "list" },
+        h("li", {}, h("a", { href: "#people" }, h("span", { class: "appbadge", style: "background:#8e8e93" }, icon("people")),
+          h("span", { class: "name" }, "People", h("small", {}, `${plural(data.people.length, "account")} · signup link, PIN resets`)))),
+        h("li", {}, h("a", { href: "#you" }, h("span", { class: "appbadge", style: "background:#8e8e93" }, icon("person")),
+          h("span", { class: "name" }, "Your UPI ID", h("small", {}, "Name and UPI ID friends pay you on"))))),
       h("h3", { class: "sec" }, "Group chats"),
-      active.length ? h("ul", { class: "list" }, active.map(groupRow)) : h("p", { class: "fine" }, "No groups yet. Start one below."),
+      active.length ? [h("ul", { class: "list groups" }, active.map(groupRow)), noResults] : h("p", { class: "fine" }, "No groups yet. Start one below."),
       archived.length ? h("button", { class: "btn ghost small", style: "margin:16px auto 0;display:flex", onclick: () => { showArchived = !showArchived; render(); } },
         showArchived ? "Hide archived" : `View archived (${archived.length})`) : null,
-      showArchived ? h("ul", { class: "list" }, archived.map(groupRow)) : null),
-    h("div", { class: "bottom" }, h("a", { class: "btn", href: "#new" }, "New group")));
+      showArchived ? [h("h3", { class: "sec" }, "Archived"), h("ul", { class: "list groups" }, archived.map(groupRow))] : null),
+    h("div", { class: "tabbar" },
+      h("div", { class: "glassbar" },
+        h("a", { class: "tab on", href: "#" }, icon("home"), "Groups"),
+        h("a", { class: "tab", href: "#people" }, icon("people"), "People")),
+      h("a", { class: "fab", href: "#new", "aria-label": "New group" }, icon("plus"))));
 }
 
 function nameGroup() {
   const me = { id: 0, name: data.owner.owner_name || "You" };
   const name = h("input", { class: "underline", type: "text", maxlength: 30, placeholder: "Enter group name", "aria-label": "Group name" });
-  const count = h("p", { class: "count" }, "0/30");
   const next = h("button", { class: "btn", type: "button", disabled: true }, "Next");
-  name.addEventListener("input", () => { count.textContent = `${name.value.length}/30`; next.disabled = !name.value.trim(); });
+  name.addEventListener("input", () => {
+    document.querySelector(".name-count")?.replaceChildren(`${name.value.length}/30`);
+    next.disabled = !name.value.trim();
+  });
   const go = () => !next.disabled && act("group.create", { name: name.value }, null, (r) => { location.hash = `#g/${r.id}/people`; })
     .catch((e) => toast(e.message));
   name.addEventListener("keydown", (ev) => ev.key === "Enter" && go());
   next.addEventListener("click", go);
   setTimeout(() => name.focus(), 50);
   return h("div", { class: "screen" }, topBar(backButton("#"), h("h1", {}, "Name your group")),
-    h("div", { class: "body" }, name, count, next,
+    h("div", { class: "body" },
+      h("div", { class: "group-field" }, name),
+      h("p", { class: "name-count" }, `${name.value.length}/30`),
       h("p", { style: "margin-top:28px" }, "1 member"), h("div", { class: "members" }, h("div", {}, avatar(me), me.name)),
-      h("p", { class: "fine" }, "Next, add people by name and UPI ID. Each gets a private link.")));
+      h("p", { class: "fine" }, "Next, add people by name and UPI ID. Each gets a private link.")),
+    h("div", { class: "bottom" }, next));
 }
 
 // Group info, like Google Pay's: the group, Add members, who's in it, settings. Tap someone for their actions.
@@ -220,6 +246,7 @@ async function load(quiet) {
   } catch (e) { if (!quiet) fill(app, h("p", { class: "intro" }, e.message)); }
 }
 
+syncThemeToggles();
 window.addEventListener("hashchange", render);
 setInterval(() => {
   const busy = document.querySelector(".sheet, .menu") || ["INPUT", "SELECT"].includes(document.activeElement.tagName);
