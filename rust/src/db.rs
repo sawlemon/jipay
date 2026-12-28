@@ -417,21 +417,38 @@ pub fn memberships(conn: &Connection, pid: i64) -> Vec<MemberRow> {
     let mut stmt = conn
         .prepare(
             "SELECT m.* FROM members m JOIN groups g ON g.id=m.group_id \
-             WHERE m.person_id=? AND m.removed=0 AND g.archived=0 ORDER BY g.id DESC",
+             WHERE m.person_id=? AND m.removed=0 ORDER BY g.archived, g.id DESC",
         )
         .unwrap();
     let rows = stmt.query_map(params![pid], MemberRow::from_row).unwrap();
     rows.filter_map(|r| r.ok()).collect()
 }
 
-pub fn membership(conn: &Connection, pid: i64, gid: i64) -> Res<MemberRow> {
+pub fn membership_any(conn: &Connection, pid: i64, gid: i64) -> Res<MemberRow> {
     conn.query_row(
         "SELECT m.* FROM members m JOIN groups g ON g.id=m.group_id \
-         WHERE m.person_id=? AND m.group_id=? AND m.removed=0 AND g.archived=0",
+         WHERE m.person_id=? AND m.group_id=? AND m.removed=0",
         params![pid, gid],
         MemberRow::from_row,
     )
     .map_err(|_| Invalid("No such group".into()))
+}
+
+pub fn membership(conn: &Connection, pid: i64, gid: i64) -> Res<MemberRow> {
+    let m = membership_any(conn, pid, gid)?;
+    let g = group(conn, gid)?;
+    if g.archived {
+        return inv("No such group");
+    }
+    Ok(m)
+}
+
+/// Restore an archived group. Only the group's creator (or any member when
+/// the creator account is gone) may do this; checked by the caller.
+pub fn unarchive_group(conn: &Connection, gid: i64) -> Res<()> {
+    group(conn, gid)?;
+    conn.execute("UPDATE groups SET archived=0 WHERE id=?", params![gid]).map_err(db_err)?;
+    Ok(())
 }
 
 // --- writes ------------------------------------------------------------------

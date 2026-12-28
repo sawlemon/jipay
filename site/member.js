@@ -166,13 +166,15 @@ function homeScreen() {
     });
     noResults.hidden = !(q && groups.length && visible === 0);
   });
-  const groupRows = () => groups.map((g) => {
+  const active = groups.filter((g) => !g.archived), archived = groups.filter((g) => g.archived);
+  const groupRow = (g, isArchived) => {
     const net = g.balances[g.me].net;
     return h("li", { "data-group-row": `${g.name} ${people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(" ")}`.toLowerCase() },
       h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
-        h("span", { class: "name" }, g.name, h("small", {}, people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
-        net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
-  });
+        h("span", { class: "name" }, g.name, h("small", {}, isArchived ? "Archived" : people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
+        !isArchived && net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
+  };
+  const groupRows = () => active.map((g) => groupRow(g, false));
   return h("div", { class: "screen" },
     largeHeader("JiPay"),
     h("div", { class: "body" },
@@ -186,7 +188,8 @@ function homeScreen() {
           h("button", { class: "btn small ghost", onclick: () => api(BASE, "invitation.decline", { id: i.id })
             .then(() => load()).catch((e) => toast(e.message)) }, "Decline")))),
       h("h3", { class: "sec" }, "Group chats"),
-      groups.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, "No groups yet. Start one, or wait for someone to add you.")),
+      active.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, archived.length ? "No active groups. Your archived groups are below." : "No groups yet. Start one, or wait for someone to add you.")),
+      archived.length ? [h("h3", { class: "sec" }, "Archived"), h("ul", { class: "list groups" }, archived.map((g) => groupRow(g, true)))] : null,
     h("div", { class: "tabbar" },
       h("div", { class: "glassbar" },
         h("a", { class: "tab on", href: "#" }, icon("home"), "Groups"),
@@ -367,6 +370,11 @@ function groupCtx(g) {
       if (after) after();
       await load();
     },
+    restore: async () => {
+      await api(BASE, "group.unarchive", { group: g.id });
+      toast("Group restored");
+      await load();
+    },
     // The sender records a claim; only the recipient can confirm it after checking their account.
     markPaid(payer, payee, amount, expense, utr) {
       if (payer !== g.me) return Promise.reject(new Error("Only the sender can mark a payment sent"));
@@ -393,6 +401,7 @@ async function render() {
     if (hash === "me" || (g && m[2] === "me")) return show(app, meScreen());
     if (hash === "new") return show(app, newGroupScreen());
     if (!g) return show(app, homeScreen());
+    if (g.archived) return show(app, groupScreen(groupCtx(g), m[2] || ""));
     if (m[2] === "info") return show(app, infoScreen(g));
     show(app, groupScreen(groupCtx(g), m[2] || ""));
   } catch (e) {

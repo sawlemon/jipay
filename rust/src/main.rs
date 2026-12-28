@@ -712,7 +712,7 @@ const OPEN_ACTIONS: &[&str] = &[
 ];
 const PERSON_ACTIONS: &[&str] = &[
     "me.update", "me.delete", "pin.change", "group.create", "invite.join", "invitation.accept",
-    "invitation.decline", "people.list",
+    "invitation.decline", "people.list", "group.unarchive",
 ];
 const GROUP_ACTIONS: &[&str] = &[
     "expense.add", "expense.delete", "payment.claim", "payment.status", "message.send",
@@ -1027,6 +1027,23 @@ fn person_action(
         }
         "invitation.decline" => {
             db::answer_invitation(conn, person.id, one_int(b, "id")?, false)?;
+            Ok(json!({"ok": true}))
+        }
+        "group.unarchive" => {
+            // Restore an archived group. Uses membership_any (archived groups
+            // are excluded from membership()), then the same creator rule as
+            // friends_group: creator only, or any member if the creator is gone.
+            let gid = one_int(b, "group")?;
+            let me = db::membership_any(conn, person.id, gid)?;
+            let g = db::group(conn, gid)?;
+            let creator_gone = match g.created_by {
+                None => true,
+                Some(c) => db::person(conn, c).is_err(),
+            };
+            if !creator_gone && g.created_by != me.person_id {
+                return Err(Invalid("Only the person who made this group can restore it".into()));
+            }
+            db::unarchive_group(conn, gid)?;
             Ok(json!({"ok": true}))
         }
         "people.list" => {
