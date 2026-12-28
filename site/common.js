@@ -1071,7 +1071,7 @@ function groupScreen(ctx, sub) {
 let lastRouteDepth = -1;
 function routeDepth() {
   const hash = location.hash.replace(/^#/, "");
-  if (hash === "me" || hash === "new" || hash === "people") return 1;
+  if (hash === "me" || hash === "new" || hash === "people" || hash === "archived") return 1;
   const parts = hash.split("/").filter(Boolean);
   return parts.length;
 }

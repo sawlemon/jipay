@@ -153,8 +153,17 @@ function installCard() {
   return null;
 }
 
+function groupRow(g, archivedPage) {
+  const net = g.balances[g.me].net;
+  return h("li", { "data-group-row": `${g.name} ${people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(" ")}`.toLowerCase() },
+    h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
+      h("span", { class: "name" }, g.name, h("small", {}, archivedPage ? "Archived" : people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
+      !archivedPage && net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
+}
+
 function homeScreen() {
-  const groups = state.groups;
+  const active = state.groups.filter((g) => !g.archived);
+  const archivedCount = state.groups.length - active.length;
   const query = h("input", { type: "search", placeholder: "Search groups", "aria-label": "Search groups" });
   const noResults = h("p", { class: "intro", hidden: true }, "No groups match your search.");
   query.addEventListener("input", () => {
@@ -164,16 +173,8 @@ function homeScreen() {
       row.hidden = !!q && !row.dataset.groupRow.includes(q);
       if (!row.hidden) visible++;
     });
-    noResults.hidden = !(q && groups.length && visible === 0);
+    noResults.hidden = !(q && active.length && visible === 0);
   });
-  const active = groups.filter((g) => !g.archived), archived = groups.filter((g) => g.archived);
-  const groupRow = (g, isArchived) => {
-    const net = g.balances[g.me].net;
-    return h("li", { "data-group-row": `${g.name} ${people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(" ")}`.toLowerCase() },
-      h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
-        h("span", { class: "name" }, g.name, h("small", {}, isArchived ? "Archived" : people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
-        !isArchived && net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
-  };
   const groupRows = () => active.map((g) => groupRow(g, false));
   return h("div", { class: "screen" },
     largeHeader("JiPay"),
@@ -188,13 +189,23 @@ function homeScreen() {
           h("button", { class: "btn small ghost", onclick: () => api(BASE, "invitation.decline", { id: i.id })
             .then(() => load()).catch((e) => toast(e.message)) }, "Decline")))),
       h("h3", { class: "sec" }, "Group chats"),
-      active.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, archived.length ? "No active groups. Your archived groups are below." : "No groups yet. Start one, or wait for someone to add you.")),
-      archived.length ? [h("h3", { class: "sec" }, "Archived"), h("ul", { class: "list groups" }, archived.map((g) => groupRow(g, true)))] : null,
+      active.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, archivedCount ? "No active groups. Archived groups are behind the Archived button below." : "No groups yet. Start one, or wait for someone to add you.")),
+    archivedCount ? h("div", { class: "archived-entry" },
+      h("a", { class: "btn ghost pill", href: "#archived" }, `Archived · ${archivedCount}`)) : null,
     h("div", { class: "tabbar" },
       h("div", { class: "glassbar" },
         h("a", { class: "tab on", href: "#" }, icon("home"), "Groups"),
         h("a", { class: "tab", href: "#me" }, icon("person"), "Profile")),
       h("a", { class: "fab", href: "#new", "aria-label": "New group" }, icon("plus"))));
+}
+
+// All archived groups on their own page; tapping one opens it read-only.
+function archivedScreenPage() {
+  const archived = state.groups.filter((g) => g.archived);
+  return plainScreen("Archived", "#",
+    archived.length
+      ? h("ul", { class: "list groups" }, archived.map((g) => groupRow(g, true)))
+      : h("p", { class: "intro" }, "No archived groups."));
 }
 
 // "Name your group", then Group info to add people. Groups people make run on trust: whoever is paid confirms it.
@@ -399,6 +410,7 @@ async function render() {
     const m = /^g\/(\d+)(?:\/(.*))?$/.exec(hash);
     const g = m && state.groups.find((x) => x.id === Number(m[1]));
     if (hash === "me" || (g && m[2] === "me")) return show(app, meScreen());
+    if (hash === "archived") return show(app, archivedScreenPage());
     if (hash === "new") return show(app, newGroupScreen());
     if (!g) return show(app, homeScreen());
     if (g.archived) return show(app, groupScreen(groupCtx(g), m[2] || ""));
