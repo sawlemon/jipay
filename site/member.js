@@ -189,9 +189,9 @@ function homeScreen() {
           h("button", { class: "btn small ghost", onclick: () => api(BASE, "invitation.decline", { id: i.id })
             .then(() => load()).catch((e) => toast(e.message)) }, "Decline")))),
       h("h3", { class: "sec" }, "Group chats"),
-      active.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, archivedCount ? "No active groups. Archived groups are behind the Archived button below." : "No groups yet. Start one, or wait for someone to add you.")),
-    archivedCount ? h("div", { class: "archived-entry" },
-      h("a", { class: "btn ghost pill", href: "#archived" }, `Archived · ${archivedCount}`)) : null,
+      active.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, archivedCount ? "No active groups. Archived groups are behind the Archived button below." : "No groups yet. Start one, or wait for someone to add you."),
+    h("div", { class: "body-foot" },
+      archivedCount ? h("a", { class: "btn ghost pill", href: "#archived" }, `Archived · ${archivedCount}`) : null)),
     h("div", { class: "tabbar" },
       h("div", { class: "glassbar" },
         h("a", { class: "tab on", href: "#" }, icon("home"), "Groups"),
