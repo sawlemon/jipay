@@ -1037,9 +1037,26 @@ function paySheet(ctx, payee, amount, eid) {
   choose();
 }
 
+// Archived groups open read-only: banner + Restore (creator only, enforced
+// server-side too). ctx.restore() is supplied by the page (member.js).
+function archivedScreen(ctx) {
+  const btn = h("button", { class: "btn", type: "button", style: "margin-top:18px" }, "Restore group");
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try { await ctx.restore(); } catch (e) { toast(e.message); btn.disabled = false; }
+  });
+  return h("div", { class: "screen" }, groupTop(ctx),
+    h("div", { class: "body" },
+      h("div", { class: "card" },
+        h("h4", {}, "This group is archived"),
+        h("p", {}, "Archived groups are read-only. Restore it to chat and split bills again."),
+        btn)));
+}
+
 // Route inside one group. sub is what follows the group's prefix: "", "expenses", "split", "split/2", "r/<id>".
 // "" and "expenses" are tabs of one screen (groupHomeScreen); the rest are pushed screens.
 function groupScreen(ctx, sub) {
+  if (ctx.state.archived) return archivedScreen(ctx);
   if (sub === "expenses") return groupHomeScreen(ctx, "expenses");
   if (sub === "split") return amountScreen(ctx);
   if (sub === "split/2") return splitScreen(ctx);
