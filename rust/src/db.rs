@@ -98,7 +98,7 @@ pub fn connect(path: &Path) -> Connection {
             }
         }
     }
-    let mut conn = conn_opt.unwrap_or_else(|| panic!("open split db: {last_err:?}"));
+    let conn = conn_opt.unwrap_or_else(|| panic!("open split db: {last_err:?}"));
     // Columns added after the first release; CREATE TABLE IF NOT EXISTS doesn't add them.
     let columns: [(&str, &str, &str); 6] = [
         ("payments", "expense_id", "INTEGER REFERENCES expenses(id)"),
@@ -126,6 +126,24 @@ pub fn connect(path: &Path) -> Connection {
         }
     }
     let _ = conn.execute("UPDATE groups SET hub=0 WHERE hub<>0", []);
+    // Legacy organiser console is gone: groups created through it had
+    // created_by=NULL plus an is_owner member row. Give those groups to the
+    // linked account (if any) as their creator, then retire the owner flag
+    // and settings. Idempotent; runs on every connect but matches nothing
+    // once migrated.
+    let _ = conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         UPDATE groups SET created_by = (
+           SELECT person_id FROM members
+           WHERE group_id = groups.id AND is_owner <> 0 AND person_id IS NOT NULL
+           ORDER BY id LIMIT 1)
+         WHERE created_by IS NULL AND EXISTS (
+           SELECT 1 FROM members
+           WHERE group_id = groups.id AND is_owner <> 0 AND person_id IS NOT NULL);
+         UPDATE members SET is_owner = 0 WHERE is_owner <> 0;
+         DELETE FROM settings WHERE key IN ('owner_name', 'owner_upi', 'owner_person');
+         COMMIT;",
+    );
     let _ = conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS members_group_person ON members(group_id, person_id) WHERE person_id IS NOT NULL",
         [],
@@ -310,9 +328,6 @@ pub struct PersonRow {
     pub reset_at: Option<f64>,
 }
 impl PersonRow {
-    pub fn from_row_public(r: &Row) -> rusqlite::Result<Self> {
-        Self::from_row(r)
-    }
     fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(PersonRow {
             id: r.get("id")?,
@@ -392,7 +407,7 @@ fn active_member_ids(conn: &Connection, gid: i64) -> HashSet<i64> {
 
 pub fn active_members(conn: &Connection, gid: i64) -> Vec<MemberRow> {
     let mut stmt = conn
-        .prepare("SELECT * FROM members WHERE group_id=? AND removed=0 ORDER BY is_owner DESC, id")
+        .prepare("SELECT * FROM members WHERE group_id=? AND removed=0 ORDER BY id")
         .unwrap();
     let rows = stmt.query_map(params![gid], MemberRow::from_row).unwrap();
     rows.filter_map(|r| r.ok()).collect()
@@ -421,40 +436,6 @@ pub fn membership(conn: &Connection, pid: i64, gid: i64) -> Res<MemberRow> {
 
 // --- writes ------------------------------------------------------------------
 
-pub fn save_owner(conn: &Connection, name: Option<&str>, upi_id: Option<&str>) -> Res<()> {
-    let name = clean(name, 40);
-    let (vpa, error, _) = upi::check_vpa(upi_id.unwrap_or(""));
-    if name.is_empty() {
-        return inv("Enter your name");
-    }
-    if let Some(e) = error {
-        return inv(e);
-    }
-    let vpa = vpa.unwrap();
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-    let r = (|| -> Res<()> {
-        setting_set(conn, "owner_name", &name)?;
-        setting_set(conn, "owner_upi", &vpa)?;
-        conn.execute("UPDATE members SET name=?, upi=? WHERE is_owner=1", params![name, vpa])
-            .map_err(db_err)?;
-        Ok(())
-    })();
-    match r {
-        Ok(()) => {
-            let _ = conn.execute_batch("COMMIT");
-            if let Some(pid) = settings(conn).get("owner_person").and_then(|s| s.parse::<i64>().ok()) {
-                let _ = conn.execute("UPDATE people SET name=?, upi=? WHERE id=?", params![name, vpa, pid]);
-                sync_members(conn, pid);
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
-}
-
 fn sync_members(conn: &Connection, pid: i64) {
     let Ok(p) = person(conn, pid) else { return };
     let mut stmt = conn
@@ -480,137 +461,33 @@ fn sync_members(conn: &Connection, pid: i64) {
     }
 }
 
-pub fn link_owner(conn: &Connection, pid: i64) -> Res<()> {
-    let p = person(conn, pid)?;
-    let clash = conn
-        .query_row(
-            "SELECT g.name FROM members m JOIN members o ON o.group_id=m.group_id AND o.is_owner=1 \
-             JOIN groups g ON g.id=m.group_id WHERE m.person_id=? AND m.is_owner=0 AND m.removed=0",
-            params![pid],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(db_err)?;
-    if let Some(gname) = clash {
-        return inv(format!(
-            "{} is also a member of {}. Remove them from it first.",
-            p.name, gname
-        ));
-    }
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-    let r = (|| -> Res<()> {
-        setting_set(conn, "owner_person", &pid.to_string())?;
-        conn.execute(
-            "UPDATE members SET person_id=NULL WHERE is_owner=1 AND person_id<>?",
-            params![pid],
-        )
-        .map_err(db_err)?;
-        conn.execute(
-            "UPDATE members SET person_id=? WHERE is_owner=1",
-            params![pid],
-        )
-        .map_err(db_err)?;
-        let s = settings(conn);
-        if let (Some(n), Some(u)) = (s.get("owner_name"), s.get("owner_upi")) {
-            setting_set(conn, "owner_name", n)?;
-            setting_set(conn, "owner_upi", u)?;
-        }
-        Ok(())
-    })();
-    match r {
-        Ok(()) => {
-            let _ = conn.execute_batch("COMMIT");
-            sync_members(conn, pid);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
-}
-
 pub fn create_group(
     conn: &Connection,
     name: Option<&str>,
-    by_person: Option<i64>,
+    by_person: i64,
     people: &[i64],
 ) -> Res<i64> {
     let name = clean(name, 60);
     if name.is_empty() {
         return inv("Give the group a name");
     }
-    if let Some(bp) = by_person {
-        person(conn, bp)?;
-        conn.execute(
-            "INSERT INTO groups (name, hub, created_at, created_by) VALUES (?,0,?,?)",
-            params![name, now_iso(), bp],
-        )
-        .map_err(db_err)?;
-        let gid = conn.last_insert_rowid();
-        let mut seen: Vec<i64> = vec![bp];
-        for p in people {
-            if !seen.contains(p) {
-                seen.push(*p);
-            }
-        }
-        for pid in seen {
-            add_person_to_group(conn, gid, pid, false)?;
-        }
-        return Ok(gid);
-    }
-    let s = settings(conn);
-    let (owner_name, owner_upi) = match (s.get("owner_name"), s.get("owner_upi")) {
-        (Some(n), Some(u)) => (n.clone(), u.clone()),
-        _ => return inv("Set your name and UPI ID first"),
-    };
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-    let r = (|| -> Res<i64> {
-        conn.execute(
-            "INSERT INTO groups (name, hub, created_at) VALUES (?,0,?)",
-            params![name, now_iso()],
-        )
-        .map_err(db_err)?;
-        let gid = conn.last_insert_rowid();
-        let owner_person: Option<i64> = s.get("owner_person").and_then(|v| v.parse().ok());
-        conn.execute(
-            "INSERT INTO members (group_id, name, upi, upi_checked, token, is_owner, created_at, person_id) \
-             VALUES (?,?,?,1,?,1,?,?)",
-            params![
-                gid,
-                clean(Some(&owner_name), 40).if_empty("Me"),
-                owner_upi,
-                token_urlsafe(18),
-                now_iso(),
-                owner_person
-            ],
-        )
-        .map_err(db_err)?;
-        Ok(gid)
-    })();
-    match r {
-        Ok(gid) => {
-            let _ = conn.execute_batch("COMMIT");
-            Ok(gid)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
+    person(conn, by_person)?;
+    conn.execute(
+        "INSERT INTO groups (name, hub, created_at, created_by) VALUES (?,0,?,?)",
+        params![name, now_iso(), by_person],
+    )
+    .map_err(db_err)?;
+    let gid = conn.last_insert_rowid();
+    let mut seen: Vec<i64> = vec![by_person];
+    for p in people {
+        if !seen.contains(p) {
+            seen.push(*p);
         }
     }
-}
-
-trait IfEmpty {
-    fn if_empty(self, alt: &str) -> String;
-}
-impl IfEmpty for String {
-    fn if_empty(self, alt: &str) -> String {
-        if self.is_empty() {
-            alt.to_string()
-        } else {
-            self
-        }
+    for pid in seen {
+        add_person_to_group(conn, gid, pid, false)?;
     }
+    Ok(gid)
 }
 
 pub fn update_group(conn: &Connection, gid: i64, name: Option<&str>, archived: Option<bool>) -> Res<()> {
@@ -630,80 +507,10 @@ pub fn update_group(conn: &Connection, gid: i64, name: Option<&str>, archived: O
     Ok(())
 }
 
-pub fn add_member(conn: &Connection, gid: i64, name: Option<&str>, upi_id: &str) -> Res<i64> {
-    group(conn, gid)?;
-    let name = clean(name, 40);
-    if name.is_empty() {
-        return inv("Enter their name");
-    }
-    let vpa: Option<String> = if !upi_id.trim().is_empty() {
-        let (v, e, _) = upi::check_vpa(upi_id);
-        if let Some(err) = e {
-            return inv(err);
-        }
-        v
-    } else {
-        None
-    };
-    conn.execute(
-        "INSERT INTO members (group_id, name, upi, token, created_at) VALUES (?,?,?,?,?)",
-        params![gid, name, vpa, token_urlsafe(18), now_iso()],
-    )
-    .map_err(db_err)?;
-    Ok(conn.last_insert_rowid())
-}
-
-pub fn update_member(
-    conn: &Connection,
-    mid: i64,
-    name: Option<&str>,
-    upi_id: Option<&str>,
-    upi_checked: Option<bool>,
-) -> Res<()> {
-    let m = member(conn, mid)?;
-    if m.person_id.is_some() {
-        return inv("They have an account; edit them in People");
-    }
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-    if let Some(n) = name {
-        if clean(Some(n), 40).is_empty() {
-            let _ = conn.execute_batch("ROLLBACK");
-            return inv("Enter a name");
-        }
-        let _ = conn.execute("UPDATE members SET name=? WHERE id=?", params![clean(Some(n), 40), mid]);
-    }
-    if let Some(u) = upi_id {
-        let vpa: Option<String> = if !u.trim().is_empty() {
-            let (v, e, _) = upi::check_vpa(u);
-            if let Some(err) = e {
-                let _ = conn.execute_batch("ROLLBACK");
-                return inv(err);
-            }
-            v
-        } else {
-            None
-        };
-        if vpa != m.upi {
-            let _ = conn.execute(
-                "UPDATE members SET upi=?, upi_checked=0, bank_name=NULL WHERE id=?",
-                params![vpa, mid],
-            );
-        }
-    }
-    if let Some(c) = upi_checked {
-        let _ = conn.execute(
-            "UPDATE members SET upi_checked=? WHERE id=? AND upi IS NOT NULL",
-            params![c as i64, mid],
-        );
-    }
-    let _ = conn.execute_batch("COMMIT");
-    Ok(())
-}
-
 pub fn remove_member(conn: &Connection, mid: i64) -> Res<()> {
     let m = member(conn, mid)?;
     if m.is_owner {
-        return inv("The organiser can't be removed");
+        return inv("The group creator can't be removed");
     }
     let state = group_state(conn, m.group_id)?;
     if state.balances.get(&mid).is_some_and(|b| b.net != 0) {
@@ -1050,12 +857,6 @@ pub fn update_person(
     }
     let _ = conn.execute_batch("COMMIT");
     sync_members(conn, pid);
-    if settings(conn).get("owner_person") == Some(&pid.to_string()) {
-        if let Ok(p2) = person(conn, pid) {
-            let _ = setting_set(conn, "owner_name", &p2.name);
-            let _ = setting_set(conn, "owner_upi", &p2.upi);
-        }
-    }
     Ok(())
 }
 
@@ -1075,7 +876,7 @@ pub fn login(conn: &Connection, phone: Option<&str>, pin: &str) -> Res<PersonRow
         .map_err(db_err)?;
     if let Some(t) = &tries {
         if t.failed >= PIN_GIVE_UP || t.locked_until > now_ts() {
-            return inv("Too many wrong PINs. Try again later, or ask the organiser to reset your PIN.");
+            return inv("Too many wrong PINs. Try again later, or ask the server operator to reset your PIN.");
         }
     }
     let person_row: Option<PersonRow> = conn
@@ -1181,8 +982,10 @@ pub fn end_sessions(conn: &Connection, pid: i64) -> Res<()> {
 
 /// Delete a person's login account, after re-authenticating with their PIN.
 /// Retires their memberships (personal name/UPI cleared, claim token invalidated,
-/// removed=1) while preserving the money trail, transfers ownership of groups they
-/// created to the organiser, and refuses while money is still open (non-zero balance
+/// removed=1) while preserving the money trail. Groups they created keep
+/// created_by pointing at the deleted account (which no member can match),
+/// so the group stays manageable by its remaining members. Refuses while
+/// money is still open (non-zero balance
 /// or pending claims in either direction).
 pub fn delete_person(conn: &Connection, pid: i64, pin: &str) -> Res<()> {
     let p = person(conn, pid)?;
@@ -1256,10 +1059,6 @@ pub fn delete_person(conn: &Connection, pid: i64, pin: &str) -> Res<()> {
     {
         return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
     }
-    // Hand groups they created to the organiser (created_by=NULL is organiser-managed).
-    if run(conn, "UPDATE groups SET created_by=NULL WHERE created_by=?", &pid).is_err() {
-        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
-    }
     if run(conn, "DELETE FROM people WHERE id=?", &pid).is_err() {
         return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
     }
@@ -1277,6 +1076,20 @@ pub fn end_session(conn: &Connection, token: Option<&str>) {
     {
         let _ = end_sessions(conn, pid);
     }
+}
+
+pub fn person_by_phone(conn: &Connection, phone: &str) -> Option<PersonRow> {
+    let number = phone_number(Some(phone)).ok()?;
+    conn.query_row("SELECT * FROM people WHERE phone=?", params![number], PersonRow::from_row)
+        .optional()
+        .ok()
+        .flatten()
+}
+
+pub fn unlock_person(conn: &Connection, pid: i64) -> Res<()> {
+    let p = person(conn, pid)?;
+    conn.execute("DELETE FROM pin_tries WHERE phone=?", params![p.phone]).map_err(db_err)?;
+    Ok(())
 }
 
 pub fn reset_link_token(conn: &Connection, pid: i64) -> Res<String> {
@@ -1563,7 +1376,6 @@ pub fn answer_invitation(conn: &Connection, pid: i64, iid: i64, accept: bool) ->
                         .and_then(|mid| member(conn, mid).ok());
                     restore = match (g.created_by, &inviter) {
                         (Some(c), Some(im)) => im.person_id == Some(c),
-                        (None, Some(im)) => im.is_owner,
                         _ => false,
                     };
                 }
@@ -1612,7 +1424,6 @@ pub struct MessageRow {
 
 pub struct GroupState {
     pub group: GroupRow,
-    pub owner: Option<i64>,
     pub members: Vec<MemberRow>,
     pub expenses: Vec<ExpenseRow>,
     pub payments: Vec<PaymentRow>,
@@ -1625,7 +1436,7 @@ pub struct GroupState {
 pub fn group_state(conn: &Connection, gid: i64) -> Res<GroupState> {
     let g = group(conn, gid)?;
     let mut stmt = conn
-        .prepare("SELECT * FROM members WHERE group_id=? ORDER BY is_owner DESC, id")
+        .prepare("SELECT * FROM members WHERE group_id=? ORDER BY id")
         .unwrap();
     let members: Vec<MemberRow> = stmt
         .query_map(params![gid], MemberRow::from_row)
@@ -1764,7 +1575,6 @@ pub fn group_state(conn: &Connection, gid: i64) -> Res<GroupState> {
     messages.reverse();
     drop(mstmt);
 
-    let owner = members.iter().find(|m| m.is_owner).map(|m| m.id);
     let net_map: BTreeMap<i64, i64> = nets.iter().map(|(k, v)| (*k, v.net)).collect();
     let transfers: Vec<(i64, i64, i64, i64)> = ledger::settle(&net_map)
         .into_iter()
@@ -1793,7 +1603,6 @@ pub fn group_state(conn: &Connection, gid: i64) -> Res<GroupState> {
 
     Ok(GroupState {
         group: g,
-        owner,
         members,
         expenses,
         payments,
@@ -1802,18 +1611,6 @@ pub fn group_state(conn: &Connection, gid: i64) -> Res<GroupState> {
         transfers,
         invited,
     })
-}
-
-pub fn public_person(p: &PersonRow) -> (String, Vec<String>) {
-    let apps = p
-        .apps
-        .clone()
-        .unwrap_or_else(|| "gpay".into())
-        .split(',')
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect();
-    (format!("person:{}", p.id), apps)
 }
 
 pub fn my_invitations(conn: &Connection, p: &PersonRow) -> Vec<(i64, String, Option<String>)> {
@@ -1845,19 +1642,6 @@ pub fn cancel_invitation(conn: &Connection, gid: i64, iid: i64) -> Res<()> {
     Ok(())
 }
 
-pub fn group_invitations(conn: &Connection, gid: i64) -> Vec<(i64, String)> {
-    let mut stmt = conn
-        .prepare("SELECT id, phone FROM invitations WHERE group_id=? ORDER BY id")
-        .unwrap();
-    let rows = stmt
-        .query_map(params![gid], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })
-        .unwrap();
-    rows.filter_map(|r| r.ok())
-        .map(|(id, ph)| (id, masked(&ph)))
-        .collect()
-}
 
 // silence unused helpers kept for parity
 #[allow(dead_code)]

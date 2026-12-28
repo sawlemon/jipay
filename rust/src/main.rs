@@ -1,22 +1,23 @@
-//! split web server (Rust port of server/split-server.py). One binary, two roles,
-//! each run as its own container (SPLIT_ROLE):
+//! split web server (Rust port of server/split-server.py). One binary, one app:
 //!
-//!   admin   organiser pages, kept private behind a reverse-proxy login.
-//!             GET  /  GET /api/state  POST /api/<action>   (see ADMIN_ACTIONS)
-//!   public  member pages, behind a tunnel or reverse proxy.
-//!             GET  / /join/<code> /g/<invite> /m/<token> /pin/<reset>   the app page
-//!             GET  /api/state                          the logged-in person and their groups
-//!             POST /api/<action>                       OPEN / PERSON / GROUP actions
-//!           A login is an HttpOnly cookie holding a random token (only its hash is stored), kept a year.
+//!   GET  / /join/<code> /g/<invite> /m/<token> /pin/<reset>   the app page
+//!   GET  /api/state                          the logged-in person and their groups
+//!   POST /api/<action>                       OPEN / PERSON / GROUP actions
+//!         A login is an HttpOnly cookie holding a random token (only its hash is stored), kept a year.
 //!
-//! Both serve /static/* and /healthz. Writes must be JSON, carry X-Split: 1 and come from the
-//! role's own origin (SPLIT_ORIGIN). Data is one SQLite file (SPLIT_DB) shared by both containers.
+//! Serves /static/* and /healthz. Writes must be JSON, carry X-Split: 1 and come from
+//! the app's own origin (SPLIT_ORIGIN). Data is one SQLite file (SPLIT_DB).
+//!
+//! Operator CLI (no admin console): run the binary with a subcommand against
+//! the same SPLIT_DB, e.g. `split-server reset-pin 9876543210` prints a reset
+//! link, `unlock <phone>` clears PIN lockout, `invite-code` prints the signup
+//! link code. See README.
 
 mod db;
 mod ledger;
 mod upi;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
 use db::{Invalid, MemberRow, PersonRow};
@@ -34,7 +35,6 @@ use ledger::How;
 const COOKIE: &str = "split_session";
 
 struct Config {
-    role: String, // "admin" | "public"
     db_path: PathBuf,
     site: PathBuf,
     origin: String,
@@ -44,26 +44,22 @@ struct Config {
 
 impl Config {
     fn from_env() -> Self {
-        let role = std::env::var("SPLIT_ROLE").unwrap_or_else(|_| "admin".into());
         let db_path = std::env::var("SPLIT_DB")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("split/split.db"));
         let site = std::env::var("SPLIT_SITE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("site"));
-        let origin = std::env::var("SPLIT_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8078".into());
+        let origin = std::env::var("SPLIT_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8079".into());
         let public_base =
             std::env::var("SPLIT_PUBLIC_BASE").unwrap_or_else(|_| "http://127.0.0.1:8079".into());
-        let bind = std::env::var("SPLIT_BIND").unwrap_or_else(|_| "127.0.0.1:8078".into());
-        Config { role, db_path, site, origin, public_base, bind }
-    }
-    fn is_admin(&self) -> bool {
-        self.role == "admin"
+        let bind = std::env::var("SPLIT_BIND").unwrap_or_else(|_| "127.0.0.1:8079".into());
+        Config { db_path, site, origin, public_base, bind }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Rate limiter: per-client budget (public role only).
+// Rate limiter: per-client budget.
 // ---------------------------------------------------------------------------
 
 struct Limiter {
@@ -248,22 +244,13 @@ fn vpa_check(body: &Value) -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// State views (JSON). Mirrors db.py member_view / person_state / admin_state.
+// State views (JSON). Mirrors db.py member_view / person_state.
 // ---------------------------------------------------------------------------
 
 fn balance_json(b: &ledger::Balance) -> Value {
     json!({
         "paid": b.paid, "share": b.share, "sent": b.sent, "received": b.received,
         "pending_out": b.pending_out, "pending_in": b.pending_in, "net": b.net,
-    })
-}
-
-fn member_full_json(m: &MemberRow) -> Value {
-    json!({
-        "id": m.id, "group_id": m.group_id, "name": m.name, "upi": m.upi,
-        "upi_checked": m.upi_checked as i64, "bank_name": m.bank_name,
-        "token": m.token, "is_owner": m.is_owner as i64, "removed": m.removed as i64,
-        "person_id": m.person_id, "created_at": m.created_at,
     })
 }
 
@@ -276,43 +263,11 @@ fn public_member_json(m: &MemberRow, creator: bool) -> Value {
     })
 }
 
-#[allow(dead_code)]
-fn expense_json(e: &db::ExpenseRow, group_id: i64) -> Value {
-    let shares: Map<String, Value> =
-        e.shares.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-    let status: Map<String, Value> = e
-        .status
-        .iter()
-        .map(|(k, (paid, pending))| {
-            (k.to_string(), json!({"paid": paid, "pending": pending}))
-        })
-        .collect();
-    json!({
-        "id": e.id, "group_id": group_id, "description": e.description,
-        "amount": e.amount, "paid_by": e.paid_by, "spent_on": e.spent_on,
-        "how": e.how, "created_by": e.created_by, "created_at": e.created_at,
-        "deleted": 0, "shares": shares, "status": status,
-    })
-}
-
-#[allow(dead_code)]
-fn payment_json(p: &db::PaymentRow, group_id: i64) -> Value {
-    json!({
-        "id": p.id, "group_id": group_id, "payer": p.payer,
-        "payee": p.payee, "amount": p.amount, "status": p.status, "utr": p.utr,
-        "source": p.source, "bank_ref": null, "expense_id": p.expense_id,
-        "created_at": p.created_at, "updated_at": p.updated_at,
-    })
-}
-
-/// Build the group_state JSON exactly as Python's dict(row) did (all columns),
-/// optionally hiding member tokens (member_view) and adding links (admin_state).
+/// Build the group_state JSON for a member (member tokens hidden).
 fn group_state_json(
     conn: &Connection,
     gid: i64,
-    public_base: &str,
-    mode: ViewMode,
-    me: Option<&MemberRow>,
+    me: &MemberRow,
 ) -> Result<Value, Invalid> {
     let st = db::group_state(conn, gid)?;
     let g = &st.group;
@@ -324,34 +279,15 @@ fn group_state_json(
     out.insert("name".into(), json!(g.name));
     out.insert("archived".into(), json!(g.archived));
     out.insert("created_at".into(), json!(g.created_at));
-    out.insert("owner".into(), json!(st.owner));
     out.insert("created_by".into(), json!(g.created_by));
 
-    // members
-    let members: Vec<Value> = match mode {
-        ViewMode::Admin => st
-            .members
-            .iter()
-            .map(|m| {
-                let mut v = member_full_json(m);
-                if let Value::Object(ref mut map) = v {
-                    let token = map.remove("token").and_then(|t| t.as_str().map(|s| s.to_string()));
-                    if let Some(tok) = token {
-                        map.insert("link".into(), json!(format!("{public_base}/m/{tok}")));
-                    }
-                }
-                v
-            })
-            .collect(),
-        ViewMode::Member => {
-            let creator = g.created_by;
-            st.members
-                .iter()
-                .map(|m| public_member_json(m, creator.is_some() && m.person_id == creator))
-                .collect()
-        }
-        ViewMode::Raw => st.members.iter().map(member_full_json).collect(),
-    };
+    // members (tokens hidden; the creator is flagged for the UI)
+    let creator = g.created_by;
+    let members: Vec<Value> = st
+        .members
+        .iter()
+        .map(|m| public_member_json(m, creator.is_some() && m.person_id == creator))
+        .collect();
     out.insert("members".into(), Value::Array(members));
 
     // expenses: Python dict(row) -> all expense columns + shares + status.
@@ -414,30 +350,29 @@ fn group_state_json(
             let mut t = json!({
                 "payer": payer, "payee": payee, "amount": amount, "pending": pending,
             });
-            if mode == ViewMode::Member {
-                if let Some(me_row) = me {
-                    let payee_row = names.get(payee);
-                    let due = amount - pending;
-                    let pay_link = match payee_row {
-                        Some(pr) if *payer == me_row.id && pr.upi.is_some() && due > 0 => Some(upi::pay_link(
-                            pr.upi.as_deref().unwrap_or(""),
-                            &pr.name,
-                            Some(due),
-                            Some(&format!("{} via JiPay", g.name)),
-                        )),
-                        _ => None,
-                    };
-                    let ios_links: Vec<Value> = match &pay_link {
-                        Some(link) => upi::app_links(link)
-                            .into_iter()
-                            .map(|(app, l)| json!([app, l]))
-                            .collect(),
-                        None => vec![],
-                    };
-                    if let Value::Object(ref mut map) = t {
-                        map.insert("pay_link".into(), json!(pay_link));
-                        map.insert("ios_links".into(), Value::Array(ios_links));
-                    }
+            {
+                let me_row = me;
+                let payee_row = names.get(payee);
+                let due = amount - pending;
+                let pay_link = match payee_row {
+                    Some(pr) if *payer == me_row.id && pr.upi.is_some() && due > 0 => Some(upi::pay_link(
+                        pr.upi.as_deref().unwrap_or(""),
+                        &pr.name,
+                        Some(due),
+                        Some(&format!("{} via JiPay", g.name)),
+                    )),
+                    _ => None,
+                };
+                let ios_links: Vec<Value> = match &pay_link {
+                    Some(link) => upi::app_links(link)
+                        .into_iter()
+                        .map(|(app, l)| json!([app, l]))
+                        .collect(),
+                    None => vec![],
+                };
+                if let Value::Object(ref mut map) = t {
+                    map.insert("pay_link".into(), json!(pay_link));
+                    map.insert("ios_links".into(), Value::Array(ios_links));
                 }
             }
             t
@@ -452,27 +387,19 @@ fn group_state_json(
         .collect();
     out.insert("invited".into(), Value::Array(invited));
 
-    if mode == ViewMode::Member {
-        if let Some(me_row) = me {
-            out.insert("me".into(), json!(me_row.id));
-            let mine = g.created_by.is_some() && me_row.person_id == g.created_by;
-            out.insert("mine".into(), json!(mine));
-            let check_link = names
-                .get(&me_row.id)
-                .and_then(|r| r.upi.as_ref())
-                .map(|u| upi::check_link(u));
-            out.insert("check_link".into(), json!(check_link));
-        }
+    {
+        let me_row = me;
+        out.insert("me".into(), json!(me_row.id));
+        let mine = g.created_by.is_some() && me_row.person_id == g.created_by;
+        out.insert("mine".into(), json!(mine));
+        let check_link = names
+            .get(&me_row.id)
+            .and_then(|r| r.upi.as_ref())
+            .map(|u| upi::check_link(u));
+        out.insert("check_link".into(), json!(check_link));
     }
 
     Ok(Value::Object(out))
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum ViewMode {
-    Raw,
-    Member,
-    Admin,
 }
 
 fn public_person_json(p: &PersonRow) -> Value {
@@ -490,11 +417,11 @@ fn public_person_json(p: &PersonRow) -> Value {
     })
 }
 
-fn person_state(conn: &Connection, p: &PersonRow, public_base: &str) -> Result<Value, Invalid> {
+fn person_state(conn: &Connection, p: &PersonRow) -> Result<Value, Invalid> {
     let memberships = db::memberships(conn, p.id);
     let mut groups = Vec::new();
     for m in &memberships {
-        groups.push(group_state_json(conn, m.group_id, public_base, ViewMode::Member, Some(m))?);
+        groups.push(group_state_json(conn, m.group_id, m)?);
     }
     let invitations: Vec<Value> = db::my_invitations(conn, p)
         .into_iter()
@@ -507,84 +434,6 @@ fn person_state(conn: &Connection, p: &PersonRow, public_base: &str) -> Result<V
     }))
 }
 
-fn admin_state(conn: &Connection, public_base: &str) -> Result<Value, Invalid> {
-    // Organiser's groups only (those with an owner member row).
-    let gids: Vec<i64> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id FROM groups g WHERE EXISTS (SELECT 1 FROM members WHERE group_id=g.id AND is_owner=1) \
-                 ORDER BY archived, id DESC",
-            )
-            .unwrap();
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap();
-        rows.filter_map(|r| r.ok()).collect()
-    };
-    let mut groups = Vec::new();
-    for gid in gids {
-        groups.push(group_state_json(conn, gid, public_base, ViewMode::Admin, None)?);
-    }
-
-    let people_rows: Vec<PersonRow> = {
-        let mut stmt = conn
-            .prepare("SELECT * FROM people ORDER BY name COLLATE NOCASE")
-            .unwrap();
-        let rows = stmt.query_map([], PersonRow::from_row_public).unwrap();
-        rows.filter_map(|r| r.ok()).collect()
-    };
-    let mut people = Vec::new();
-    for p in &people_rows {
-        let mut row = public_person_json(p);
-        let gnames: Vec<String> = {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT g.name FROM members m JOIN groups g ON g.id=m.group_id WHERE m.person_id=? AND m.removed=0 ORDER BY g.id",
-                )
-                .unwrap();
-            let rows = stmt
-                .query_map(rusqlite::params![p.id], |r| r.get::<_, String>(0))
-                .unwrap();
-            rows.filter_map(|r| r.ok()).collect()
-        };
-        let locked: bool = conn
-            .query_row(
-                "SELECT failed, locked_until FROM pin_tries WHERE phone=?",
-                rusqlite::params![p.phone],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_some_and(|(failed, locked_until)| failed >= 20 || locked_until > now_ts());
-        if let Value::Object(ref mut map) = row {
-            map.insert("groups".into(), json!(gnames));
-            map.insert("locked".into(), json!(locked));
-        }
-        people.push(row);
-    }
-
-    let mut owner: Map<String, Value> = db::settings(conn)
-        .into_iter()
-        .filter(|(k, _)| k != "invite_code")
-        .map(|(k, v)| (k, json!(v)))
-        .collect();
-    // Python: settings values are strings; {} if empty.
-    let _ = &mut owner;
-
-    Ok(json!({
-        "owner": Value::Object(owner),
-        "groups": groups,
-        "people": people,
-        "invite_link": format!("{public_base}/join/{}", db::invite_code(conn, false)),
-    }))
-}
-
-fn now_ts() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 // ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
@@ -592,12 +441,6 @@ fn now_ts() -> f64 {
 struct Ctx {
     cfg: Arc<Config>,
     limiter: Arc<Limiter>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Role {
-    Admin,
-    Public,
 }
 
 struct Request {
@@ -783,15 +626,11 @@ fn handle(ctx: &Arc<Ctx>, req: Request) -> Response {
 }
 
 fn dispatch(ctx: &Arc<Ctx>, req: &Request) -> Response {
-    let cfg = &ctx.cfg;
-    let path = req.path.as_str();
     let method = req.method.as_str();
 
-    // Rate limit (public only, all methods) — Python checks in do_GET/do_POST.
-    if !cfg.is_admin() {
-        if !ctx.limiter.allow(("all", &req.client_ip()), 120, Duration::from_secs(60)) {
-            return Response::error(429, "slow down");
-        }
+    // Rate limit (all methods) — Python checks in do_GET/do_POST.
+    if !ctx.limiter.allow(("all", &req.client_ip()), 120, Duration::from_secs(60)) {
+        return Response::error(429, "slow down");
     }
 
     // Parse body for POST (limit handled in do_post after header checks, like Python).
@@ -810,29 +649,12 @@ fn do_get(ctx: &Arc<Ctx>, req: &Request) -> Response {
         return Response::json(200, &json!({"ok": true}));
     }
     if let Some(name) = path.strip_prefix("/static/") {
-        let allowed: &[&str] = if cfg.is_admin() {
-            &["style.css", "admin.js", "common.js", "theme-init.js"]
-        } else {
-            &["style.css", "member.js", "common.js", "theme-init.js", "icon-180.png", "icon-192.png", "icon-512.png"]
-        };
+        let allowed: &[&str] = &["style.css", "member.js", "common.js", "theme-init.js", "icon-180.png", "icon-192.png", "icon-512.png"];
         if allowed.contains(&name) {
             return serve_file(cfg, name);
         }
         return Response::error(404, "not found");
     }
-    if cfg.is_admin() {
-        if path == "/" {
-            return serve_file(cfg, "admin.html");
-        }
-        if path == "/api/state" {
-            return with_conn(ctx, |conn| match admin_state(conn, &cfg.public_base) {
-                Ok(v) => Response::json(200, &v),
-                Err(e) => Response::error(400, &e.0),
-            });
-        }
-        return Response::error(404, "not found");
-    }
-    // public
     if path == "/" || is_link_path(path) {
         return serve_file(cfg, "member.html");
     }
@@ -843,7 +665,7 @@ fn do_get(ctx: &Arc<Ctx>, req: &Request) -> Response {
     }
     if path == "/api/state" {
         return with_person(ctx, req, |conn, person| {
-            match person_state(conn, person, &cfg.public_base) {
+            match person_state(conn, person) {
                 Ok(v) => Response::json(200, &v),
                 Err(e) => Response::error(400, &e.0),
             }
@@ -884,12 +706,6 @@ where
     }
 }
 
-const ADMIN_ACTIONS: &[&str] = &[
-    "owner.save", "group.create", "group.update", "member.add", "member.update", "member.remove",
-    "expense.add", "expense.delete", "message.send", "payment.claim", "payment.status",
-    "person.update", "person.reset", "invite.rotate", "owner.link", "invite.link",
-    "invite.phone", "invite.cancel", "upi.check",
-];
 const OPEN_ACTIONS: &[&str] = &[
     "signup", "login", "claim.info", "claim", "reset.info", "reset", "upi.check", "invite.info",
     "invite.signup", "invite.login",
@@ -911,20 +727,15 @@ fn do_post(ctx: &Arc<Ctx>, req: &Request) -> Response {
     let cfg = &ctx.cfg;
     let path = req.path.as_str();
     let action = path.strip_prefix("/api/").unwrap_or("");
-    let is_admin = cfg.is_admin();
 
-    let known = if is_admin {
-        ADMIN_ACTIONS.contains(&action)
-    } else {
-        OPEN_ACTIONS.contains(&action)
-            || PERSON_ACTIONS.contains(&action)
-            || GROUP_ACTIONS.contains(&action)
-            || action == "logout"
-    };
+    let known = OPEN_ACTIONS.contains(&action)
+        || PERSON_ACTIONS.contains(&action)
+        || GROUP_ACTIONS.contains(&action)
+        || action == "logout";
     if !known {
         return Response::error(404, "not found");
     }
-    // Writes must be JSON, carry X-Split: 1 and come from the role's own origin.
+    // Writes must be JSON, carry X-Split: 1 and come from the app's own origin.
     let ct = req.header("Content-Type").unwrap_or("");
     if req.header("X-Split") != Some("1")
         || req.header("Origin") != Some(cfg.origin.as_str())
@@ -945,14 +756,6 @@ fn do_post(ctx: &Arc<Ctx>, req: &Request) -> Response {
         }
     };
 
-    if is_admin {
-        return with_conn(ctx, |conn| match admin_action(conn, action, &body, cfg) {
-            Ok(v) => Response::json(200, &v),
-            Err(e) => Response::error(400, &e.0),
-        });
-    }
-
-    // public
     if OPEN_ACTIONS.contains(&action) {
         if GUARDED.contains(&action)
             && !ctx.limiter.allow(("guess", &req.client_ip()), 30, Duration::from_secs(3600))
@@ -1028,125 +831,9 @@ fn do_post(ctx: &Arc<Ctx>, req: &Request) -> Response {
     })
 }
 
-// --- admin actions -----------------------------------------------------------
-
-fn owner_of(conn: &Connection, gid: i64) -> Result<Option<i64>, Invalid> {
-    let st = db::group_state(conn, gid)?;
-    Ok(st.owner)
-}
-
-fn owner_member(conn: &Connection, body: &Value) -> Result<MemberRow, Invalid> {
-    let gid = one_int(body, "group")?;
-    let owner = owner_of(conn, gid)?.ok_or_else(|| Invalid("No such group".into()))?;
-    db::member(conn, owner)
-}
-
 fn invite_link_json(conn: &Connection, gid: i64, rotate: bool, cfg: &Config) -> Result<Value, Invalid> {
     let token = db::group_invite(conn, gid, rotate)?;
     Ok(json!({"link": format!("{}/g/{}", cfg.public_base, token)}))
-}
-
-fn admin_action(conn: &Connection, action: &str, b: &Value, cfg: &Config) -> Result<Value, Invalid> {
-    match action {
-        "owner.save" => {
-            db::save_owner(conn, get_str(b, "name"), get_str(b, "upi"))?;
-            Ok(json!({"ok": true}))
-        }
-        "group.create" => {
-            let id = db::create_group(conn, get_str(b, "name"), None, &[])?;
-            Ok(json!({"id": id}))
-        }
-        "group.update" => {
-            db::update_group(conn, one_int(b, "id")?, get_str(b, "name"), get_bool(b, "archived"))?;
-            Ok(json!({"ok": true}))
-        }
-        "member.add" => {
-            let gid = one_int(b, "group")?;
-            let people = ints(b.get("people").and_then(|v| v.as_array()).cloned().unwrap_or_default())?;
-            let ids = db::add_people_to_group(conn, gid, &people, true)?;
-            Ok(json!({"ids": ids}))
-        }
-        "member.update" => {
-            db::update_member(
-                conn,
-                one_int(b, "id")?,
-                get_str(b, "name"),
-                get_str(b, "upi"),
-                get_bool(b, "upi_checked"),
-            )?;
-            Ok(json!({"ok": true}))
-        }
-        "member.remove" => {
-            db::remove_member(conn, one_int(b, "id")?)?;
-            Ok(json!({"ok": true}))
-        }
-        "expense.add" => {
-            let (how, values) = split_values(b)?;
-            let gid = one_int(b, "group")?;
-            let paid_by = one_int(b, "paid_by")?;
-            let members = ints(b.get("members").and_then(|v| v.as_array()).cloned().unwrap_or_default())?;
-            let created_by = owner_of(conn, gid)?;
-            let id = db::add_expense(
-                conn, gid, get_str(b, "description"), money(b.get("amount").unwrap_or(&Value::Null))?,
-                paid_by, &members, how, values.as_deref(), get_str(b, "spent_on"), created_by,
-            )?;
-            Ok(json!({"id": id}))
-        }
-        "expense.delete" => {
-            db::delete_expense(conn, one_int(b, "id")?, None)?;
-            Ok(json!({"ok": true}))
-        }
-        "message.send" => {
-            let gid = one_int(b, "group")?;
-            let owner = owner_of(conn, gid)?.ok_or_else(|| Invalid("No such group".into()))?;
-            let id = db::add_message(conn, gid, owner, get_str(b, "body"))?;
-            Ok(json!({"id": id}))
-        }
-        "payment.claim" => {
-            let me = owner_member(conn, b)?;
-            member_claim(conn, &me, b)
-        }
-        "payment.status" => {
-            let me = owner_member(conn, b)?;
-            member_status(conn, &me, b)
-        }
-        "person.update" => {
-            db::update_person(
-                conn, one_int(b, "id")?, get_str(b, "name"), get_str(b, "upi"),
-                get_bool(b, "upi_checked"), get_str(b, "phone"), None,
-            )?;
-            Ok(json!({"ok": true}))
-        }
-        "person.reset" => {
-            let token = db::reset_link_token(conn, one_int(b, "id")?)?;
-            Ok(json!({"link": format!("{}/pin/{}", cfg.public_base, token)}))
-        }
-        "invite.rotate" => {
-            let code = db::invite_code(conn, true);
-            Ok(json!({"link": format!("{}/join/{}", cfg.public_base, code)}))
-        }
-        "owner.link" => {
-            db::link_owner(conn, one_int(b, "id")?)?;
-            Ok(json!({"ok": true}))
-        }
-        "invite.link" => {
-            let gid = one_int(b, "group")?;
-            let rotate = get_bool(b, "rotate").unwrap_or(false);
-            invite_link_json(conn, gid, rotate, cfg)
-        }
-        "invite.phone" => {
-            let gid = one_int(b, "group")?;
-            let owner = owner_of(conn, gid)?.ok_or_else(|| Invalid("No such group".into()))?;
-            db::invite_phone(conn, gid, owner, get_str(b, "phone"))?;
-            Ok(json!({"ok": true}))
-        }
-        "invite.cancel" => {
-            db::cancel_invitation(conn, one_int(b, "group")?, one_int(b, "id")?)?;
-            Ok(json!({"ok": true}))
-        }
-        "upi.check" => Ok(vpa_check(b)),
-        _ => Err(Invalid("unknown action".into())),
-    }
 }
 
 // --- member (group) actions --------------------------------------------------
@@ -1175,13 +862,18 @@ fn member_status(conn: &Connection, me: &MemberRow, b: &Value) -> Result<Value, 
 fn friends_group(conn: &Connection, me: &MemberRow, creator_only: bool) -> Result<db::GroupRow, Invalid> {
     let g = db::group(conn, me.group_id)?;
     let mine = g.created_by.is_some_and(|c| Some(c) == me.person_id);
-    if g.created_by.is_none() || (creator_only && !mine) {
-        let msg = if g.created_by.is_none() {
-            "The organiser manages this group"
-        } else {
-            "Only the person who made this group can do that"
-        };
-        return Err(Invalid(msg.into()));
+    // A group whose creator account was deleted (created_by dangles or is NULL)
+    // has no owner to ask: any member may run invite actions, and creator-only
+    // actions (rename, remove) fall back to any member too.
+    let creator_gone = match g.created_by {
+        None => true,
+        Some(c) => db::person(conn, c).is_err(),
+    };
+    if creator_gone {
+        return Ok(g);
+    }
+    if creator_only && !mine {
+        return Err(Invalid("Only the person who made this group can do that".into()));
     }
     Ok(g)
 }
@@ -1243,7 +935,11 @@ fn group_action(
         "invite.link" => {
             let g = friends_group(conn, me, false)?;
             let rotate = get_bool(b, "rotate").unwrap_or(false);
-            if (rotate || g.invite.is_none()) && g.created_by != me.person_id {
+            let creator_gone = match g.created_by {
+                None => true,
+                Some(c) => db::person(conn, c).is_err(),
+            };
+            if !creator_gone && (rotate || g.invite.is_none()) && g.created_by != me.person_id {
                 return Err(Invalid("Only the person who made this group can create or turn off the invite link".into()));
             }
             invite_link_json(conn, me.group_id, rotate, cfg)
@@ -1318,7 +1014,7 @@ fn person_action(
             if !people.iter().all(|i| known.contains(i)) {
                 return Err(Invalid("Invite them by phone number or with the group's link".into()));
             }
-            let id = db::create_group(conn, get_str(b, "name"), Some(person.id), &people)?;
+            let id = db::create_group(conn, get_str(b, "name"), person.id, &people)?;
             Ok(json!({"id": id}))
         }
         "invite.join" => {
@@ -1475,7 +1171,55 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<Request> {
     Some(Request { method, path, headers, body, remote })
 }
 
+fn cli_main(args: &[String]) -> Result<(), String> {
+    // Operator tools against the same database (no admin console):
+    //   reset-pin <phone>  print a one-use PIN reset link (3 days)
+    //   unlock <phone>     clear PIN lockout for that number
+    //   invite-code        print the signup code (creates one if missing)
+    //   invite-rotate      make a new signup code (old links stop working)
+    let cmd = args.get(0).map(|s| s.as_str()).unwrap_or("");
+    let cfg = Config::from_env();
+    let conn = db::connect(&cfg.db_path);
+    match cmd {
+        "reset-pin" => {
+            let phone = args.get(1).ok_or("usage: reset-pin <phone>")?;
+            let p = db::person_by_phone(&conn, phone)
+                .ok_or_else(|| format!("No account with number {phone}"))?;
+            let token = db::reset_link_token(&conn, p.id).map_err(|e| e.0)?;
+            println!("{}/pin/{}", cfg.public_base.trim_end_matches('/'), token);
+            Ok(())
+        }
+        "unlock" => {
+            let phone = args.get(1).ok_or("usage: unlock <phone>")?;
+            let p = db::person_by_phone(&conn, phone)
+                .ok_or_else(|| format!("No account with number {phone}"))?;
+            db::unlock_person(&conn, p.id).map_err(|e| e.0)?;
+            println!("Unlocked {}", p.phone);
+            Ok(())
+        }
+        "invite-code" => {
+            println!("{}/join/{}", cfg.public_base.trim_end_matches('/'), db::invite_code(&conn, false));
+            Ok(())
+        }
+        "invite-rotate" => {
+            println!("{}/join/{}", cfg.public_base.trim_end_matches('/'), db::invite_code(&conn, true));
+            Ok(())
+        }
+        _ => Err(format!(
+            "Usage:\n  split-server                 run the web app\n  split-server reset-pin <phone>\n  split-server unlock <phone>\n  split-server invite-code\n  split-server invite-rotate"
+        )),
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        if let Err(e) = cli_main(&args) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let cfg = Arc::new(Config::from_env());
     // Create schema before the first request (like Python main()).
     {
@@ -1487,7 +1231,7 @@ fn main() {
 
     // Bind: SPLIT_BIND is "host:port".
     let listener = TcpListener::bind(&cfg.bind).expect("bind SPLIT_BIND");
-    eprintln!("split ({}) listening on {}", cfg.role, cfg.bind);
+    eprintln!("split listening on {}", cfg.bind);
 
     let running = Arc::new(AtomicBool::new(true));
     let running2 = running.clone();

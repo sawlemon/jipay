@@ -1,4 +1,4 @@
-// Shared by the admin and member pages: helpers, then the group screens laid out like Google Pay's group
+// Shared group screens for the member app: helpers, then the group screens laid out like Google Pay's group
 // split flow (chat with request cards, amount, split, request detail, pay). DOM is built with h(), never
 // innerHTML, so names and messages stay plain text.
 "use strict";
@@ -129,7 +129,7 @@ function toast(text) {
   setTimeout(() => t.remove(), 3200);
 }
 
-// POST a JSON action. base is "/api" (admin) or "/m/<token>/api" (member). Throws Error(message).
+// POST a JSON action. Throws Error(message).
 async function api(base, action, body) {
   const res = await fetch(`${base}/${action}`, {
     method: "POST",
@@ -417,7 +417,7 @@ function copyRow(label, shown, value, onCopy) {
 }
 
 // --- group screens -------------------------------------------------------------------------------------
-// ctx: { base, state, me, admin, appUrl (the public app), path(sub) -> "#...", back (href or null), menu: [[label, fn]],
+// ctx: { base, state, me, appUrl, path(sub) -> "#...", back (href or null), menu: [[label, fn]],
 //        act(action, body, done) -> reloads and re-renders, markPaid(payer, payee, amount, expense, utr) }
 
 function people(state) {
@@ -441,7 +441,7 @@ function requestInfo(e, state) {
 }
 
 function canDelete(ctx, e) {
-  return ctx.admin || e.created_by === ctx.me;
+  return e.created_by === ctx.me;
 }
 
 function requestCard(ctx, e) {
@@ -623,7 +623,7 @@ function expensesContent(ctx) {
   const { state } = ctx;
   const me = state.members.find((m) => m.id === ctx.me);
   const cards = [];
-  if (!ctx.admin && !me.upi) {
+  if (!me.upi) {
     cards.push(h("div", { class: "card" }, h("h4", {}, "Add your UPI ID"),
       h("p", {}, "So people can pay you with one tap when they owe you."),
       h("a", { class: "btn", href: ctx.path("me") }, "Add UPI ID")));
@@ -649,7 +649,7 @@ function expensesContent(ctx) {
   const settled = people(state).every((m) => !state.balances[m.id] || state.balances[m.id].net === 0)
     && !state.payments.some((p) => p.status === "claimed" && (p.payer === ctx.me || p.payee === ctx.me));
   if (!cards.length && settled) {
-    cards.push(h("div", { class: "card" }, h("h4", {}, "All square"), h("p", {}, ctx.admin ? "Nobody owes anyone in this group." : "You don't owe anyone here, and no one owes you.")));
+    cards.push(h("div", { class: "card" }, h("h4", {}, "All square"), h("p", {}, "You don't owe anyone here, and no one owes you.")));
   }
   return h("div", { class: "pane-body" }, cards,
       h("h3", { class: "sec" }, "Balances"),
@@ -951,7 +951,7 @@ function requestScreen(ctx, eid) {
       h("div", { class: "ends" }, h("span", {}, `${rupees(info.paid)} paid`), h("span", {}, info.left ? `${rupees(info.left)} left` : "All paid")),
       h("hr"),
       h("div", { class: "head-row" }, h("span", {}, `${info.count} of ${info.of} paid`),
-        unpaid.length && (iAmPayer || ctx.admin) ? h("button", { class: "link", onclick: remind }, "Send reminder") : null),
+        unpaid.length && iAmPayer ? h("button", { class: "link", onclick: remind }, "Send reminder") : null),
       h("ul", { class: "people" }, info.rows.map((r) => {
         const m = state.members.find((x) => x.id === r.id);
         const status = r.payer ? (e.created_by === r.id || !e.created_by ? "Sent this request" : "Paid the bill")
