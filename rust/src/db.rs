@@ -1179,6 +1179,94 @@ pub fn end_sessions(conn: &Connection, pid: i64) -> Res<()> {
     Ok(())
 }
 
+/// Delete a person's login account, after re-authenticating with their PIN.
+/// Retires their memberships (personal name/UPI cleared, claim token invalidated,
+/// removed=1) while preserving the money trail, transfers ownership of groups they
+/// created to the organiser, and refuses while money is still open (non-zero balance
+/// or pending claims in either direction).
+pub fn delete_person(conn: &Connection, pid: i64, pin: &str) -> Res<()> {
+    let p = person(conn, pid)?;
+    login(conn, Some(&p.phone), pin)?;
+    let phone = p.phone.clone();
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+    let fail = |conn: &Connection, msg: String| -> Invalid {
+        let _ = conn.execute_batch("ROLLBACK");
+        Invalid(msg)
+    };
+    // Refuse with open money: any non-zero balance or pending claim touching this person.
+    let blockers: Vec<i64> = {
+        let mut stmt = match conn.prepare(
+            "SELECT group_id FROM members WHERE person_id=? AND removed=0",
+        ) {
+            Ok(s) => s,
+            Err(e) => return Err(fail(conn, db_err(e).0)),
+        };
+        let rows = stmt.query_map(params![pid], |r| r.get::<_, i64>(0));
+        match rows {
+            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Err(e) => return Err(fail(conn, db_err(e).0)),
+        }
+    };
+    for gid in &blockers {
+        let st = match group_state(conn, *gid) {
+            Ok(s) => s,
+            Err(e) => return Err(fail(conn, e.0)),
+        };
+        let mine = st.members.iter().find(|m| m.person_id == Some(pid));
+        if let Some(m) = mine {
+            if st.balances.get(&m.id).is_some_and(|b| b.net != 0) {
+                return Err(fail(
+                    conn,
+                    "Settle your balance in every group before deleting your account.".into(),
+                ));
+            }
+            if st
+                .payments
+                .iter()
+                .any(|pay| pay.status == "claimed" && (pay.payer == m.id || pay.payee == m.id))
+            {
+                return Err(fail(
+                    conn,
+                    "Confirm or reject pending payments before deleting your account.".into(),
+                ));
+            }
+        }
+    }
+    let run = |conn: &Connection, sql: &str, bind: &dyn rusqlite::ToSql| -> Result<(), Invalid> {
+        conn.execute(sql, rusqlite::params![bind]).map(|_| ()).map_err(db_err)
+    };
+    if run(conn, "DELETE FROM sessions WHERE person_id=?", &pid).is_err() {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    if run(conn, "DELETE FROM pin_tries WHERE phone=?", &phone).is_err() {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    if run(conn, "DELETE FROM invitations WHERE phone=?", &phone).is_err() {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    // Retire memberships: unlink, clear personal details, invalidate the claim token
+    // and mark removed so the old setup link can never claim this history again.
+    if conn
+        .execute(
+            "UPDATE members SET person_id=NULL, removed=1, name='Former member', upi=NULL, \
+             upi_checked=0, bank_name=NULL, token=? WHERE person_id=?",
+            params![token_urlsafe(18), pid],
+        )
+        .is_err()
+    {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    // Hand groups they created to the organiser (created_by=NULL is organiser-managed).
+    if run(conn, "UPDATE groups SET created_by=NULL WHERE created_by=?", &pid).is_err() {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    if run(conn, "DELETE FROM people WHERE id=?", &pid).is_err() {
+        return Err(fail(conn, "Couldn't delete your account. Try again.".into()));
+    }
+    conn.execute_batch("COMMIT").map_err(db_err)?;
+    Ok(())
+}
+
 pub fn end_session(conn: &Connection, token: Option<&str>) {
     let h = token_hash(token.unwrap_or(""));
     if let Ok(Some(pid)) = conn
