@@ -17,6 +17,46 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
+// Theme: follow the device (prefers-color-scheme) until the user taps the sun/moon toggle,
+// which stores a manual choice. The inline script in each HTML head applies it before first paint.
+function isDarkNow() {
+  const t = document.documentElement.dataset.theme;
+  if (t === "dark") return true;
+  if (t === "light") return false;
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function applyThemeMeta() {
+  const dark = isDarkNow();
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.setAttribute("content", dark ? "#000000" : "#f2f2f7"); });
+  const bar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+  if (bar) bar.setAttribute("content", dark ? "black-translucent" : "default");
+}
+function syncThemeToggles() {
+  applyThemeMeta();
+  document.querySelectorAll(".theme-toggle").forEach((b) => {
+    const dark = isDarkNow();
+    b.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+    b.setAttribute("aria-pressed", dark ? "true" : "false");
+  });
+}
+function themeToggleButton() {
+  return h("button", { class: "icon theme-toggle", type: "button",
+    "aria-label": isDarkNow() ? "Switch to light mode" : "Switch to dark mode",
+    "aria-pressed": isDarkNow() ? "true" : "false",
+    onclick: (e) => {
+      const next = isDarkNow() ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("jipay-theme", next); } catch (_) {}
+      syncThemeToggles();
+      e.currentTarget.focus();
+    } },
+    h("span", { class: "moon" }, icon("moon")),
+    h("span", { class: "sun" }, icon("sun")));
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+  if (!document.documentElement.dataset.theme) syncThemeToggles();
+});
+
 // replaceChildren that, like h(), flattens lists and skips null/false (the DOM would print them as text).
 function fill(el, ...kids) {
   el.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
@@ -27,12 +67,21 @@ const ICONS = {
   send: "M4 4l17 8-17 8 3-8-3-8zM7 12h14", clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   done: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12.5l3 3 5-6", even: "M4.5 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0M3 17.5a3.5 3.5 0 0 1 7 0M15.5 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0M14 17.5a3.5 3.5 0 0 1 7 0M12 5v14",
   pie: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 12h9", down: "M6 9l6 6 6-6",
-  plus: "M12 5v14M5 12h14", share: "M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M16 7l-4-4-4 4M12 3v12",
+  plus: "M12 5v14M5 12h14", minus: "M5 12h14", share: "M4 13v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6M16 7l-4-4-4 4M12 3v12",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   archive: "M4 7h16v3H4zM5 10v9h14v-9M10 14h4",
+  home: "M12 3.4 4 10.4v8.9a1.6 1.6 0 0 0 1.6 1.6h4.8v-6.4h3.2v6.4h4.8A1.6 1.6 0 0 0 20 19.3v-8.9L12 3.4z",
+  person: "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 21c1.5-3.6 4-5.4 7-5.4s5.5 1.8 7 5.4",
+  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4.3-4.3",
+  chevron: "M9 5l7 7-7 7",
+  sliders: "M5 7h9M18 7h1M5 17h3M12 17h7M14 4v6M8 14v6",
+  people: "M9 11a3.6 3.6 0 1 0 0-7.2A3.6 3.6 0 0 0 9 11zM3 20c1.3-3.2 3.4-4.8 6-4.8s4.7 1.6 6 4.8M16.5 4.5a3.6 3.6 0 0 1 0 6.8M18 15.4c1.4.7 2.4 2 3 4.1",
+  gear: "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.06-.4.1-.8.1-1.2z",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2.2M12 19.8V22M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2 12h2.2M19.8 12H22M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6",
+  moon: "M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z",
 };
 
-// A full-width row like Google Pay's settings rows: round icon, label, optional detail, tap action.
+// A settings-style row: tinted squircle icon, label, optional detail, tap action.
 function actionRow(iconName, label, detail, onclick, cls) {
   return h("li", {}, h("button", { class: "action" + (cls ? " " + cls : ""), type: "button", onclick },
     h("span", { class: "ico" }, icon(iconName)), h("span", { class: "name" }, label, detail ? h("small", {}, detail) : null)));
@@ -127,7 +176,7 @@ function sepLabel(iso) {
   return d.toDateString() === new Date().toDateString() ? timeLabel(iso) : `${dayLabel(iso)}, ${timeLabel(iso)}`;
 }
 
-const COLORS = ["#c2185b", "#7b1fa2", "#1565c0", "#00838f", "#2e7d32", "#ef6c00", "#6d4c41", "#455a64", "#ad1457", "#283593"];
+const COLORS = ["#fa715c", "#bf5af2", "#0a84ff", "#64d2ff", "#30d158", "#ff9f0a", "#ac8e68", "#98989f", "#ff375f", "#5e5ce6"];
 function colorOf(m) {
   return COLORS[(m ? m.id : 0) % COLORS.length];
 }
@@ -169,15 +218,39 @@ function openMenu(trigger, items) {
 
 function openSheet() {
   const shade = h("div", { class: "shade" });
-  const box = h("div", { class: "sheet", role: "dialog" });
-  const sheet = { box, closed: false, close() { sheet.closed = true; shade.remove(); box.remove(); } };
+  const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true" });
+  const prevFocus = document.activeElement;
+  const sheet = { box, closed: false, close() {
+    sheet.closed = true;
+    shade.remove(); box.remove();
+    document.removeEventListener("keydown", onKey, true);
+    if (prevFocus && prevFocus.focus) prevFocus.focus();
+  } };
+  function onKey(ev) {
+    if (ev.key === "Escape") { ev.preventDefault(); sheet.close(); return; }
+    if (ev.key !== "Tab") return;
+    const focusables = [...box.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  }
+  document.addEventListener("keydown", onKey, true);
   shade.addEventListener("click", () => sheet.close());
   document.body.append(shade, box);
+  const first = box.querySelector("input, button, a[href], [tabindex]");
+  if (first) first.focus();
   return sheet;
 }
 
 function topBar(left, middle, right) {
-  return h("div", { class: "top" }, left || h("span", { class: "spacer" }), middle, right || h("span", { class: "spacer" }));
+  return h("div", { class: "top" }, left || h("span", { class: "spacer" }), middle, right === undefined ? themeToggleButton() : (right || h("span", { class: "spacer" })));
+}
+
+function largeHeader(title, right) {
+  // left spacer balances the right button so the title stays truly centered
+  return h("div", { class: "large-head" }, h("span", { class: "spacer" }), h("h1", { class: "large-title" }, title), right === undefined ? themeToggleButton() : (right || h("span", { class: "spacer" })));
 }
 function backButton(href) {
   return h("a", { class: "icon", href, "aria-label": "Back" }, icon("back"));
@@ -189,7 +262,10 @@ function menuButton(items, symbol, label) {
 
 // Name + UPI ID editor with live format check, "check the name in my UPI app" and the confirm checkbox.
 // opts: { base, name, upi, checked, bankName, mine, onSave(name, upi, checked), extra: [elements before Save],
-//         saveLabel, upiLabel, noName }
+//         saveLabel, upiLabel, noName, alwaysSave }
+// With existing values (edit forms), Save starts disabled and only enables once a field
+// differs from its starting value, so tapping Save with no changes is a true no-op.
+// Creation forms pass alwaysSave: true (there is nothing to compare against yet).
 function upiEditor(opts) {
   const nameIn = h("input", { type: "text", value: opts.name || "", maxlength: 40, autocomplete: "name" });
   const upiIn = h("input", { type: "text", value: opts.upi || "", placeholder: "name@okaxis", autocapitalize: "none",
@@ -201,10 +277,42 @@ function upiEditor(opts) {
   const checkHelp = h("p", { class: "fine", hidden: true });
   const box = h("input", { type: "checkbox" });
   box.checked = !!opts.checked;
-  const boxLabel = h("label", { class: "check", hidden: true }, box, opts.mine ? "The name my UPI app shows is mine" : "The name shown matches this person");
+  const boxLabel = h("label", { class: "check", hidden: true }, h("span", {}, opts.mine ? "The name my UPI app shows is mine" : "The name shown matches this person"), box);
   const verified = h("p", { class: "say ok", hidden: !opts.bankName }, opts.bankName ? `Bank-verified name: ${opts.bankName}` : "");
   const save = h("button", { class: "btn", type: "button", style: "margin-top:18px" }, opts.saveLabel || "Save");
   let lastGood = opts.upi || null;
+  const startName = nameIn.value;
+  const startUpi = upiIn.value.trim();
+  const startChecked = box.checked;
+  const extraInputs = () => {
+    const root = opts.extra || [];
+    const list = Array.isArray(root) ? root : [root];
+    const found = [];
+    for (const node of list) {
+      if (!node || typeof node !== "object") continue;
+      if (node.tagName === "INPUT" || node.tagName === "SELECT" || node.tagName === "TEXTAREA") found.push(node);
+      if (node.querySelectorAll) found.push(...node.querySelectorAll("input, select, textarea"));
+    }
+    return [...new Set(found)];
+  };
+  const extras = extraInputs();
+  const startExtras = extras.map((el) => el.type === "checkbox" || el.type === "radio" ? el.checked : el.value);
+  let saving = false;
+  function syncSave() {
+    if (saving) { save.disabled = true; return; }
+    if (opts.alwaysSave) { save.disabled = false; return; }
+    const dirty =
+      nameIn.value !== startName ||
+      upiIn.value.trim() !== startUpi ||
+      box.checked !== startChecked ||
+      extras.some((el, i) => (el.type === "checkbox" || el.type === "radio" ? el.checked : el.value) !== startExtras[i]);
+    save.disabled = !dirty;
+  }
+  nameIn.addEventListener("input", syncSave);
+  upiIn.addEventListener("input", syncSave);
+  box.addEventListener("change", syncSave);
+  extras.forEach((el) => { el.addEventListener("input", syncSave); el.addEventListener("change", syncSave); });
+  syncSave();
 
   async function check() {
     const value = upiIn.value.trim();
@@ -229,6 +337,7 @@ function upiEditor(opts) {
     boxLabel.hidden = false;
     if (r.vpa !== lastGood) box.checked = false;
     lastGood = r.vpa;
+    syncSave();
     return r.vpa;
   }
   let timer = null;
@@ -236,11 +345,13 @@ function upiEditor(opts) {
   upiIn.addEventListener("input", soon);
   upiIn.addEventListener("change", soon);
   save.addEventListener("click", async () => {
-    save.disabled = true;
+    if (saving) return;
+    saving = true;
+    syncSave();
     try {
       if (upiIn.value.trim() && !(await check())) return;
       await opts.onSave(nameIn.value, upiIn.value.trim(), box.checked);
-    } catch (e) { toast(e.message); } finally { save.disabled = false; }
+    } catch (e) { toast(e.message); } finally { saving = false; syncSave(); }
   });
   if (opts.upi) check().catch(() => {});
   return h("div", {},
@@ -377,19 +488,23 @@ function confirmCard(ctx, p) {
 
 function groupTop(ctx) {
   const n = people(ctx.state).length;
+  // The info/settings button is also mirrored to the thumb zone (bottom bar) by
+  // groupHomeScreen, so reaching group settings never needs the top-right corner.
   return topBar(ctx.back ? backButton(ctx.back) : null,
-    h("div", { class: "title", style: "display:flex;align-items:center;gap:14px" }, groupAvatar(ctx.state.members),
-      h("div", { style: "min-width:0" }, h("b", {}, ctx.state.name), h("small", {}, plural(n, "member")))),
+    h("div", { class: "title" }, groupAvatar(ctx.state.members),
+      h("div", { style: "min-width:0" }, h("b", {}, ctx.state.name), h("small", {}, `${n} ${n === 1 ? "member" : "members"}`))),
     menuButton(ctx.menu, "info", "Group info"));
 }
 
-function tabs(ctx, on) {
-  return h("nav", { class: "tabs" },
-    h("a", { href: ctx.path(""), class: on === "chat" ? "on" : "" }, "Chat"),
-    h("a", { href: ctx.path("expenses"), class: on === "expenses" ? "on" : "" }, "Expenses"));
+function tabs(ctx, on, onSwitch) {
+  const link = (sub, label, active) => h("a", { href: ctx.path(sub), class: active ? "on" : "",
+    role: "tab", "aria-selected": active ? "true" : "false", tabindex: active ? "0" : "-1",
+    onclick: (e) => { e.preventDefault(); if (onSwitch) onSwitch(label === "Expenses" ? "expenses" : "chat"); } }, label);
+  return h("nav", { class: "tabs", role: "tablist", "aria-label": "Group sections" },
+    link("", "Chat", on === "chat"), link("expenses", "Expenses", on === "expenses"));
 }
 
-function chatScreen(ctx) {
+function chatPaneContent(ctx) {
   const { state } = ctx;
   const items = [
     ...state.messages.map((m) => ({ t: m.created_at, el: () => messageEl(ctx, m), who: m.member_id })),
@@ -420,6 +535,11 @@ function chatScreen(ctx) {
   const claims = state.payments.filter((p) => p.status === "claimed" && p.payee === ctx.me);
   feed.push(...claims.map((p) => confirmCard(ctx, p)));
 
+  return feed;
+}
+
+// (The message input lives in composerBar below; chatPaneContent only builds the feed.)
+function composerBar(ctx) {
   const text = h("input", { type: "text", placeholder: "Message...", maxlength: 500, "aria-label": "Message", enterkeyhint: "send" });
   const send = async () => {
     if (!text.value.trim()) return;
@@ -428,11 +548,67 @@ function chatScreen(ctx) {
     try { await ctx.act("message.send", { body }); } catch (e) { text.value = body; toast(e.message); }
   };
   text.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); send(); } });
-  return h("div", { class: "screen" }, groupTop(ctx), tabs(ctx, "chat"),
-    h("div", { class: "body", id: "feed" }, feed),
-    h("div", { class: "bottom" },
-      h("button", { class: "pillbtn", onclick: () => { draft = null; location.hash = ctx.path("split"); } }, "Split expense"),
-      h("div", { class: "composer" }, text, h("button", { class: "icon", "aria-label": "Send", onclick: send }, icon("send")))));
+  return h("div", { class: "composerbar floating" },
+    h("button", { class: "pillbtn", onclick: () => { draft = null; location.hash = ctx.path("split"); } }, "Split expense"),
+    h("div", { class: "composer" }, text, h("button", { class: "icon", "aria-label": "Send", onclick: send }, icon("send"))));
+}
+
+function groupHomeScreen(ctx, startTab) {
+  // One mounted screen for both tabs: the header and tab bar stay put, only the pane below swaps.
+  let current = startTab === "expenses" ? "expenses" : "chat";
+  const chatPane = h("div", { class: "pane" });
+  const expPane = h("div", { class: "pane" });
+  const composer = composerBar(ctx);
+  const infoBtn = (ctx.menu && ctx.menu.length)
+    ? h("button", { class: "icon thumb-info", type: "button", "aria-label": "Group info", "aria-haspopup": "menu", "aria-expanded": "false",
+        onclick: (ev) => openMenu(ev.currentTarget, ctx.menu) }, icon("info"))
+    : null;
+  // Chat keeps its composer; Expenses gets the floating bar. Both stay in the thumb zone.
+  const bottomBar = h("div", { class: "bottom thumb-bar" },
+    infoBtn,
+    h("a", { class: "btn", href: ctx.path("split"), onclick: () => { draft = null; } }, "Split expense"));
+  const nav = tabs(ctx, current, (tab) => switchTab(tab));
+  const panes = h("div", { class: "panes" }, chatPane, expPane);
+  const screen = h("div", { class: "screen has-tabs" }, groupTop(ctx), nav, panes);
+  let chatBuilt = false, expBuilt = false;
+
+  function buildChat() {
+    if (chatBuilt) return;
+    chatBuilt = true;
+    const feed = chatPaneContent(ctx);
+    fill(chatPane, h("div", { class: "pane-body feed-body", id: "feed" }, feed));
+  }
+  function buildExpenses() {
+    if (expBuilt) return;
+    expBuilt = true;
+    fill(expPane, expensesContent(ctx));
+  }
+  function switchTab(tab) {
+    if (tab === current) return;
+    const dir = tab === "expenses" ? 1 : -1;
+    current = tab;
+    nav.querySelectorAll("a").forEach((a, i) => a.classList.toggle("on", (i === 0) === (tab === "chat")));
+    if (tab === "chat") buildChat(); else buildExpenses();
+    expPane.hidden = tab !== "expenses";
+    chatPane.hidden = tab !== "chat";
+    composer.hidden = tab !== "chat";
+    bottomBar.hidden = tab !== "expenses";
+    panes.classList.remove("slide-left", "slide-right");
+    void panes.offsetWidth;
+    panes.classList.add(dir > 0 ? "slide-left" : "slide-right");
+    history.replaceState(null, "", ctx.path(tab === "expenses" ? "expenses" : ""));
+    if (tab === "expenses") window.scrollTo(0, 0);
+    else { const f = chatPane.querySelector("#feed"); window.scrollTo(0, f ? f.scrollHeight : 0); }
+  }
+  chatBuilt = false;
+  buildChat();
+  if (current === "expenses") buildExpenses();
+  expPane.hidden = current !== "expenses";
+  chatPane.hidden = current !== "chat";
+  composer.hidden = current !== "chat";
+  bottomBar.hidden = current !== "expenses";
+  screen.append(composer, bottomBar);
+  return screen;
 }
 
 function messageEl(ctx, m) {
@@ -443,7 +619,7 @@ function messageEl(ctx, m) {
     h("div", { class: "bubble", title: sepLabel(m.created_at) }, m.body));
 }
 
-function expensesScreen(ctx) {
+function expensesContent(ctx) {
   const { state } = ctx;
   const me = state.members.find((m) => m.id === ctx.me);
   const cards = [];
@@ -452,27 +628,32 @@ function expensesScreen(ctx) {
       h("p", {}, "So people can pay you with one tap when they owe you."),
       h("a", { class: "btn", href: ctx.path("me") }, "Add UPI ID")));
   }
+  // Action cards only. Passive "X owes you" facts already live in Balances below,
+  // so they are not repeated here; a card appears only when you must act:
+  // you owe money (Settle up), or money is waiting for your confirmation.
   for (const t of state.transfers) {
     const due = t.amount - t.pending;
-    if (t.payer === ctx.me) {
+    if (t.payer === ctx.me && due > 0) {
       const payee = state.members.find((m) => m.id === t.payee);
-      cards.push(h("div", { class: "card" }, h("p", {}, `You owe ${payee.name}`), h("div", { class: "big" }, rupees(due > 0 ? due : t.amount)),
+      cards.push(h("div", { class: "card" }, h("p", {}, `You owe ${payee.name}`), h("div", { class: "big" }, rupees(due)),
         t.pending ? h("p", {}, `${rupees(t.pending)} marked paid, waiting for confirmation.`) : null,
-        due > 0 ? h("button", { class: "btn", onclick: () => paySheet(ctx, payee, due, null) }, "Settle up") : null));
-    } else if (t.payee === ctx.me) {
-      const payer = state.members.find((m) => m.id === t.payer);
-      cards.push(h("div", { class: "card" }, h("p", {}, `${payer.name} owes you`),
-        h("div", { class: "big pos" }, rupees(t.amount)),
-        t.pending ? h("p", {}, `${payer.name} says they paid ${rupees(t.pending)}. Confirm in Chat after it arrives.`) : null));
+        h("button", { class: "btn", onclick: () => paySheet(ctx, payee, due, null) }, "Settle up")));
     }
   }
-  if (!cards.length || cards.every((c) => !c.querySelector(".big"))) {
+  for (const p of state.payments.filter((x) => x.status === "claimed" && x.payee === ctx.me)) {
+    const payer = state.members.find((m) => m.id === p.payer);
+    cards.push(h("div", { class: "card" }, h("p", {}, `${payer.name} says they paid you`),
+      h("div", { class: "big pos" }, rupees(p.amount)),
+      h("p", {}, "Confirm in Chat once the money is in your account.")));
+  }
+  const settled = people(state).every((m) => !state.balances[m.id] || state.balances[m.id].net === 0)
+    && !state.payments.some((p) => p.status === "claimed" && (p.payer === ctx.me || p.payee === ctx.me));
+  if (!cards.length && settled) {
     cards.push(h("div", { class: "card" }, h("h4", {}, "All square"), h("p", {}, ctx.admin ? "Nobody owes anyone in this group." : "You don't owe anyone here, and no one owes you.")));
   }
-  return h("div", { class: "screen" }, groupTop(ctx), tabs(ctx, "expenses"),
-    h("div", { class: "body" }, cards,
+  return h("div", { class: "pane-body" }, cards,
       h("h3", { class: "sec" }, "Balances"),
-      h("ul", { class: "list" }, people(state).map((m) => {
+      h("ul", { class: "list balances" }, people(state).map((m) => {
         const net = state.balances[m.id].net;
         return h("li", {}, h("div", { class: "item" }, avatar(m), h("span", { class: "name" }, m.id === ctx.me ? `${m.name} (you)` : m.name),
           h("span", { class: "val " + (net > 0 ? "pos" : net < 0 ? "neg" : "muted") }, net > 0 ? `gets ${rupees(net)}` : net < 0 ? `owes ${rupees(-net)}` : "settled")));
@@ -483,8 +664,7 @@ function expensesScreen(ctx) {
         return h("li", {}, h("a", { href: ctx.path(`r/${e.id}`) }, avatar(state.members.find((m) => m.id === e.paid_by)),
           h("span", { class: "name" }, e.description || "Split request", h("small", {}, `${nameOf(state, e.paid_by, true)} paid · ${dayLabel(e.spent_on)}`)),
           h("span", { class: "val" }, rupees(e.amount), h("small", {}, info.left > 0 ? `${info.count} of ${info.of} paid` : "All paid"))));
-      })) : h("p", { class: "fine" }, "No requests yet. Tap Split expense in Chat.")),
-    h("div", { class: "bottom" }, h("a", { class: "btn", href: ctx.path("split"), onclick: () => { draft = null; } }, "Split expense")));
+      })) : h("p", { class: "fine" }, "No requests yet. Tap Split expense in Chat."));
 }
 
 // The split being entered, kept across the amount and split screens.
@@ -539,19 +719,73 @@ function splitScreen(ctx) {
   function calc() {
     const ids = all.filter((m) => d.picked.has(m.id)).map((m) => m.id);
     const vals = d.values[d.how] || {};
-    let parts = null, msg = "", ok = ids.length > 0;
+    let parts = null, msg = "", hint = "", ok = ids.length > 0;
+    const auto = new Set();
+    const pct = {};
     if (!ids.length) msg = "Pick who it's for.";
     else if (d.how === "equal") parts = proportional(d.amount, ids.map(() => 1));
     else if (d.how === "exact") {
-      parts = ids.map((id) => typedPaise(vals[id]) || 0);
-      const left = d.amount - parts.reduce((a, b) => a + b, 0);
-      if (left) { ok = false; msg = left > 0 ? `${rupees(left)} left to assign` : `${rupees(-left)} over the total`; }
+      const fixed = {};
+      let bad = false;
+      for (const id of ids) {
+        const raw = vals[id];
+        const trimmed = raw === undefined || raw === null ? "" : String(raw).trim();
+        if (trimmed === "") auto.add(id);
+        else {
+          const p = typedPaise(trimmed);
+          if (p === null) bad = true; else fixed[id] = p;
+        }
+      }
+      const fixedSum = Object.values(fixed).reduce((a, b) => a + b, 0);
+      const left = d.amount - fixedSum;
+      if (bad) { ok = false; msg = "Use plain numbers."; parts = ids.map((id) => fixed[id] || 0); }
+      else if (left < 0) { ok = false; msg = `${rupees(-left)} over the total`; parts = ids.map((id) => fixed[id] || 0); }
+      else if (!auto.size && left > 0) { ok = false; msg = `${rupees(left)} left to assign`; parts = ids.map((id) => fixed[id] || 0); }
+      else {
+        if (auto.size) hint = "Blank amounts split the rest equally.";
+        const autoIds = [...auto];
+        const autoParts = proportional(left, autoIds.map(() => 1)) || autoIds.map(() => 0);
+        parts = ids.map((id) => (fixed[id] !== undefined ? fixed[id] : autoParts[autoIds.indexOf(id)]));
+      }
+    } else if (d.how === "percent") {
+      const entered = {};
+      let bad = false;
+      for (const id of ids) {
+        const raw = vals[id];
+        const trimmed = raw === undefined || raw === null ? "" : String(raw).trim();
+        if (trimmed === "") auto.add(id);
+        else {
+          const n = Number(trimmed);
+          if (!Number.isFinite(n) || n < 0) bad = true; else entered[id] = n;
+        }
+      }
+      if (bad) { ok = false; msg = "Use plain numbers."; parts = ids.map(() => 0); }
+      else {
+        // Match the server tolerance exactly (1e-6) so the client never enables a split Rust rejects.
+        const enteredSum = Object.values(entered).reduce((a, b) => a + b, 0);
+        const remaining = 100 - enteredSum;
+        const overBy = -remaining;
+        const fmtPct = (n) => `${+n.toFixed(4)}%`;
+        if (overBy > 1e-6) {
+          ok = false;
+          msg = `${fmtPct(overBy)} over 100%`;
+          parts = proportional(d.amount, ids.map((id) => Math.round((entered[id] || 0) * 10000))) || ids.map(() => 0);
+        } else if (!auto.size && Math.abs(remaining) > 1e-6) {
+          ok = false;
+          msg = `${fmtPct(Math.abs(remaining))} left to assign`;
+          parts = proportional(d.amount, ids.map((id) => Math.round((entered[id] || 0) * 10000))) || ids.map(() => 0);
+        } else {
+          if (auto.size) hint = "Blank percentages split the rest equally.";
+          const autoPct = auto.size ? Math.max(0, remaining) / auto.size : 0;
+          const weights = ids.map((id) => (entered[id] !== undefined ? entered[id] : autoPct));
+          ids.forEach((id, i) => { pct[id] = weights[i]; });
+          parts = proportional(d.amount, weights.map((w) => Math.round(w * 10000)));
+        }
+      }
     } else {
       const w = ids.map((id) => Number(vals[id] ?? (d.how === "shares" ? 1 : 0)));
       if (w.some((x) => !Number.isFinite(x) || x < 0)) { ok = false; msg = "Use plain numbers."; }
-      else if (d.how === "percent" && Math.abs(w.reduce((a, b) => a + b, 0) - 100) > 0.001) {
-        ok = false; msg = `${+(100 - w.reduce((a, b) => a + b, 0)).toFixed(2)}% left to assign`;
-      } else parts = proportional(d.amount, w.map((x) => Math.round(x * 10000)));
+      else parts = proportional(d.amount, w.map((x) => Math.round(x * 10000)));
       if (!parts && ok) { ok = false; msg = "Give someone a share."; }
     }
     const amounts = {};
@@ -560,7 +794,7 @@ function splitScreen(ctx) {
       ok = false;
       msg = `No one owes anything: ${label(all.find((m) => m.id === d.payer))} paid, and it's only their share. Pick who it was for.`;
     }
-    return { ids, amounts, ok, msg };
+    return { ids, amounts, ok, msg, hint, auto, pct };
   }
 
   function update() {
@@ -570,9 +804,15 @@ function splitScreen(ctx) {
       cell.tick.classList.toggle("on", d.picked.has(m.id));
       cell.tick.setAttribute("aria-checked", String(d.picked.has(m.id)));
       if (cell.out) cell.out.textContent = d.picked.has(m.id) ? rupees2(c.amounts[m.id] || 0) : "";
-      if (cell.sub) cell.sub.textContent = d.picked.has(m.id) && d.how !== "exact" && c.amounts[m.id] !== undefined && c.ok ? rupees2(c.amounts[m.id]) : "";
+      if (cell.sub) {
+        if (d.how === "percent" && c.pct && c.pct[m.id] !== undefined) cell.sub.textContent = d.picked.has(m.id) ? `${+c.pct[m.id].toFixed(2)}%` : "";
+        else if (d.how === "exact" && c.auto && c.auto.has(m.id)) cell.sub.textContent = d.picked.has(m.id) && c.ok ? rupees2(c.amounts[m.id] || 0) : "";
+        else cell.sub.textContent = d.picked.has(m.id) && d.how !== "exact" && c.amounts[m.id] !== undefined && c.ok ? rupees2(c.amounts[m.id]) : "";
+      }
+      if (cell.shareVal) cell.shareVal.textContent = String((d.values.shares || {})[m.id] ?? "1");
+      if (cell.shareMinus) cell.shareMinus.disabled = Number((d.values.shares || {})[m.id] || 0) <= 0;
     }
-    note.textContent = c.msg;
+    note.textContent = c.msg || c.hint || "";
     note.className = "note" + (c.msg ? " warn" : "");
     send.disabled = !c.ok;
     return c;
@@ -583,16 +823,51 @@ function splitScreen(ctx) {
     fill(payerBtn, "Paid by ", h("b", {}, label(payer)), icon("down"));
     modeBtns.forEach((b, i) => b.classList.toggle("on", MODES[i][0] === d.how));
     modeLabel.textContent = MODES.find((x) => x[0] === d.how)[1];
+    if (d.how === "shares") {
+      d.values.shares = d.values.shares || {};
+      for (const m of all) {
+        if (d.values.shares[m.id] === undefined || d.values.shares[m.id] === "") d.values.shares[m.id] = "1";
+      }
+    }
     fill(list, all.map((m) => {
       const tick = h("button", { class: "tick", type: "button", role: "checkbox", "aria-label": label(m) }, h("i", {}, icon("check")));
-      tick.addEventListener("click", () => { d.picked.has(m.id) ? d.picked.delete(m.id) : d.picked.add(m.id); update(); });
+      tick.addEventListener("click", () => {
+        if (d.picked.has(m.id)) d.picked.delete(m.id);
+        else {
+          d.picked.add(m.id);
+          if (d.how === "shares") {
+            const vals = d.values.shares = d.values.shares || {};
+            if (vals[m.id] === undefined || vals[m.id] === "" || Number(vals[m.id]) <= 0) vals[m.id] = "1";
+          }
+        }
+        update();
+      });
       const cell = cells[m.id] = { tick };
       let right;
       if (d.how === "equal") right = cell.out = h("span", { class: "val" });
-      else {
+      else if (d.how === "shares") {
         const vals = d.values[d.how] = d.values[d.how] || {};
-        const inp = h("input", { class: "part", type: "text", inputmode: "decimal", "aria-label": `${m.id === ctx.me ? "Your" : m.name + "'s"} ${d.how === "exact" ? "amount" : d.how === "shares" ? "shares" : "percent"}`,
-          placeholder: d.how === "exact" ? "₹0" : d.how === "shares" ? "1" : "%", value: vals[m.id] ?? "" });
+        if (vals[m.id] === undefined || vals[m.id] === "") vals[m.id] = "1";
+        const showVal = h("span", { class: "step-val" }, String(vals[m.id]));
+        const minus = h("button", { class: "step", type: "button", "aria-label": `Fewer shares for ${label(m)}` }, icon("minus"));
+        const plus = h("button", { class: "step", type: "button", "aria-label": `More shares for ${label(m)}` }, icon("plus"));
+        const setShares = (n) => {
+          const v = Math.max(0, Math.floor(n));
+          vals[m.id] = String(v);
+          if (v > 0) d.picked.add(m.id); else d.picked.delete(m.id);
+          showVal.textContent = String(v);
+          minus.disabled = v <= 0;
+          update();
+        };
+        minus.addEventListener("click", () => setShares(Number(vals[m.id] || 1) - 1));
+        plus.addEventListener("click", () => setShares(Number(vals[m.id] || 1) + 1));
+        minus.disabled = Number(vals[m.id]) <= 0;
+        cell.shareVal = showVal; cell.shareMinus = minus;
+        right = h("span", { class: "stepper" }, minus, showVal, plus);
+      } else {
+        const vals = d.values[d.how] = d.values[d.how] || {};
+        const inp = h("input", { class: "part", type: "text", inputmode: "decimal", "aria-label": `${m.id === ctx.me ? "Your" : m.name + "'s"} ${d.how === "exact" ? "amount" : "percent"}`,
+          placeholder: d.how === "exact" ? "₹0" : "%", value: vals[m.id] ?? "" });
         inp.addEventListener("input", () => {
           vals[m.id] = inp.value;
           if (inp.value.trim() && Number(inp.value) !== 0) d.picked.add(m.id);
@@ -600,7 +875,7 @@ function splitScreen(ctx) {
         });
         right = inp;
       }
-      cell.sub = d.how !== "equal" && d.how !== "exact" ? h("small", {}) : null;
+      cell.sub = d.how !== "equal" ? h("small", {}) : null;
       return h("li", {}, tick, avatar(m), h("span", { class: "name" }, label(m), cell.sub), right);
     }));
     update();
@@ -609,15 +884,21 @@ function splitScreen(ctx) {
   payerBtn.addEventListener("click", () => {
     const sheet = openSheet();
     fill(sheet.box, h("h2", {}, "Who paid?"), h("p", { class: "sub" }, rupees(d.amount)),
-      h("ul", { class: "people" }, all.map((m) => h("li", { onclick: () => { d.payer = m.id; sheet.close(); build(); }, style: "cursor:pointer" },
-        h("span", { class: "tick" + (m.id === d.payer ? " on" : "") }, h("i", {}, icon("check"))), avatar(m), h("span", { class: "name" }, label(m))))));
+      h("ul", { class: "people" }, all.map((m) => h("li", {},
+        h("button", { class: "item payer-pick", type: "button", "aria-label": label(m),
+          onclick: () => { d.payer = m.id; sheet.close(); build(); } },
+          h("span", { class: "tick" + (m.id === d.payer ? " on" : "") }, h("i", {}, icon("check"))), avatar(m), h("span", { class: "name" }, label(m)))))));
   });
 
   send.addEventListener("click", async () => {
     const c = update();
     if (!c.ok) return;
+    // Exact/percent blanks are resolved to final amounts/percentages here, so the
+    // server still receives a complete exact/percent split (unchanged contract).
     const body = { description: d.desc, amount: rupeesInput(d.amount), how: d.how, members: c.ids, paid_by: d.payer };
-    if (d.how !== "equal") body.values = c.ids.map((id) => (d.values[d.how] || {})[id] ?? (d.how === "shares" ? "1" : "0"));
+    if (d.how === "exact") body.values = c.ids.map((id) => rupeesInput(c.amounts[id] || 0));
+    else if (d.how === "percent") body.values = c.ids.map((id) => c.pct[id] ?? 0);
+    else if (d.how === "shares") body.values = c.ids.map((id) => (d.values[d.how] || {})[id] ?? "1");
     send.disabled = true;
     try {
       await ctx.act("expense.add", body, "Request sent", () => { draft = null; location.hash = ctx.path(""); });
@@ -757,19 +1038,47 @@ function paySheet(ctx, payee, amount, eid) {
 }
 
 // Route inside one group. sub is what follows the group's prefix: "", "expenses", "split", "split/2", "r/<id>".
+// "" and "expenses" are tabs of one screen (groupHomeScreen); the rest are pushed screens.
 function groupScreen(ctx, sub) {
-  if (sub === "expenses") return expensesScreen(ctx);
+  if (sub === "expenses") return groupHomeScreen(ctx, "expenses");
   if (sub === "split") return amountScreen(ctx);
   if (sub === "split/2") return splitScreen(ctx);
   const r = /^r\/(\d+)$/.exec(sub);
   if (r) return requestScreen(ctx, Number(r[1]));
-  return chatScreen(ctx);
+  return groupHomeScreen(ctx, "chat");
 }
 
 // Re-render without losing the chat position: the feed opens at the newest item.
+// Direction comes from the hash depth: deeper routes slide in from the right (push),
+// shallower routes slide in from the left (pop), same-depth changes just fade in place.
+let lastRouteDepth = -1;
+function routeDepth() {
+  const hash = location.hash.replace(/^#/, "");
+  if (hash === "me" || hash === "new" || hash === "people") return 1;
+  const parts = hash.split("/").filter(Boolean);
+  return parts.length;
+}
 function show(app, screen) {
   document.querySelectorAll(".sheet, .shade, .menu").forEach((el) => el.remove());   // a new screen closes what was open
+  const depth = routeDepth();
+  const sameRoute = lastRouteDepth >= 0 && depth === lastRouteDepth && location.hash === (show._hash || "");
+  if (sameRoute) {
+    // Background refresh of the screen already on show: swap content without replaying
+    // the slide, and keep scroll where the user left it (chat still opens at the newest item).
+    const prevScroll = window.scrollY;
+    fill(app, screen);
+    const feed = screen.querySelector("#feed");
+    const expActive = screen.querySelector('.tabs a[aria-selected="true"]')?.textContent === "Expenses";
+    if (feed && !expActive) window.scrollTo(0, document.body.scrollHeight);
+    else window.scrollTo(0, prevScroll);
+    return;
+  }
+  if (lastRouteDepth >= 0 && depth < lastRouteDepth) screen.classList.add("back");
+  lastRouteDepth = depth;
+  show._hash = location.hash;
   fill(app, screen);
-  if (screen.querySelector("#feed")) window.scrollTo(0, document.body.scrollHeight);
+  const feed = screen.querySelector("#feed");
+  const expActive = screen.querySelector('.tabs a[aria-selected="true"]')?.textContent === "Expenses";
+  if (feed && !expActive) window.scrollTo(0, document.body.scrollHeight);
   else window.scrollTo(0, 0);
 }
