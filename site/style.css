@@ -174,9 +174,10 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width:
 .searchbar input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font: inherit; font-size: 17px; color: var(--ink); }
 .searchbar input::placeholder { color: #8e8e93; }
 
-/* single Archived entry above the home tab bar (shown only when groups are archived) */
-.archived-entry { display: flex; justify-content: center; margin: 14px 16px 0; }
-.archived-entry .btn { width: auto; min-height: 36px; font-size: 14px; font-weight: 600; padding: 0 16px; border-radius: 999px; }
+/* single Archived entry at the foot of Home body (shown only when groups are archived).
+   In normal flow inside .body so the sticky tab bar below it can never overlap it. */
+.body-foot { display: flex; justify-content: center; margin-top: 20px; }
+.body-foot .btn { width: auto; min-height: 36px; font-size: 14px; font-weight: 600; padding: 0 16px; border-radius: 999px; }
 
 /* floating glass tab bar (home) */
 .tabbar { position: sticky; bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 25;
