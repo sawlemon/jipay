@@ -43,10 +43,13 @@ function loginScreen() {
   };
   go.addEventListener("click", submit);
   pin.addEventListener("keydown", (e) => e.key === "Enter" && submit());
-  return plainScreen("JiPay", null,
-    h("p", { class: "intro" }, "Split bills with friends and pay with any UPI app."),
-    h("label", { class: "field" }, "Phone number", phone), h("label", { class: "field" }, "PIN", pin), go,
-    h("p", { class: "fine", style: "margin-top:20px" }, "Forgot your PIN? Ask the organiser for a reset link. New here? Ask them for the signup link."));
+  return h("div", { class: "screen" },
+    h("div", { class: "body login-body" },
+      h("p", { class: "wordmark" }, "JiPay"),
+      h("p", { class: "login-sub" }, "Split bills with friends and pay with any UPI app."),
+      h("label", { class: "field" }, "Phone number", phone),
+      h("label", { class: "field" }, "PIN", pin), go,
+      h("p", { class: "fine", style: "margin-top:20px;text-align:center" }, "Forgot your PIN? Ask the organiser for a reset link. New here? Ask them for the signup link.")));
 }
 
 function accountFields(phoneValue) {
@@ -60,7 +63,7 @@ function signupScreen(code) {
   const f = accountFields();
   return plainScreen("Join JiPay", null,
     h("p", { class: "fine" }, "Your name, your phone number, the UPI ID you get paid on, and a PIN. You stay logged in on this phone."),
-    upiEditor({ base: BASE, mine: true, upiLabel: "UPI ID (where people pay you)", saveLabel: "Create account", extra: f.el,
+    upiEditor({ base: BASE, mine: true, alwaysSave: true, upiLabel: "UPI ID (where people pay you)", saveLabel: "Create account", extra: f.el,
       onSave: async (name, upi, checked) => {
         pinsMatch(f.pin, f.pin2);
         await enter("signup", { code, name, phone: f.phone.value, upi, upi_checked: checked, pin: f.pin.value });
@@ -82,7 +85,7 @@ async function inviteScreen(token) {
     const f = accountFields();
     show(app, plainScreen(`Join ${info.group}`, null, head,
       h("p", { class: "fine" }, "New to JiPay? Your name, phone number, the UPI ID you get paid on, and a PIN."),
-      upiEditor({ base: BASE, mine: true, upiLabel: "UPI ID (where people pay you)", saveLabel: "Join group", extra: f.el,
+      upiEditor({ base: BASE, mine: true, alwaysSave: true, upiLabel: "UPI ID (where people pay you)", saveLabel: "Join group", extra: f.el,
         onSave: async (name, upi, checked) => {
           pinsMatch(f.pin, f.pin2);
           await join("invite.signup", { name, phone: f.phone.value, upi, upi_checked: checked, pin: f.pin.value });
@@ -116,7 +119,7 @@ async function claimScreen(token) {
   return plainScreen("Set up your account", null,
     h("p", { class: "fine" }, `You're in ${info.group}. Add your phone number and a PIN, and from now on just open split.sawlemon.fyi. ` +
       "If you already have an account with this number, use your existing PIN."),
-    upiEditor({ base: BASE, mine: true, name: info.name, upi: info.upi, checked: info.upi_checked, upiLabel: "UPI ID (where people pay you)",
+    upiEditor({ base: BASE, mine: true, alwaysSave: true, name: info.name, upi: info.upi, checked: info.upi_checked, upiLabel: "UPI ID (where people pay you)",
       saveLabel: "Continue", extra: f.el,
       onSave: async (name, upi) => {
         pinsMatch(f.pin, f.pin2);
@@ -152,9 +155,29 @@ function installCard() {
 
 function homeScreen() {
   const groups = state.groups;
+  const query = h("input", { type: "search", placeholder: "Search groups", "aria-label": "Search groups" });
+  const noResults = h("p", { class: "intro", hidden: true }, "No groups match your search.");
+  query.addEventListener("input", () => {
+    const q = query.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll("[data-group-row]").forEach((row) => {
+      row.hidden = !!q && !row.dataset.groupRow.includes(q);
+      if (!row.hidden) visible++;
+    });
+    noResults.hidden = !(q && groups.length && visible === 0);
+  });
+  const groupRows = () => groups.map((g) => {
+    const net = g.balances[g.me].net;
+    return h("li", { "data-group-row": `${g.name} ${people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(" ")}`.toLowerCase() },
+      h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
+        h("span", { class: "name" }, g.name, h("small", {}, people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
+        net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
+  });
   return h("div", { class: "screen" },
-    topBar(null, h("h1", {}, "JiPay"), menuButton([["Your details", () => { location.hash = "#me"; }], ["Log out", logout]], "profile", "Profile")),
-    h("div", { class: "body" }, installCard(),
+    largeHeader("JiPay"),
+    h("div", { class: "body" },
+      h("label", { class: "searchbar" }, icon("search"), query),
+      installCard(),
       (state.invitations || []).map((i) => h("div", { class: "card" },
         h("h4", {}, `Join ${i.group}?`), h("p", {}, i.by ? `${i.by} invited you.` : "You're invited."),
         h("div", { class: "row" },
@@ -163,21 +186,22 @@ function homeScreen() {
           h("button", { class: "btn small ghost", onclick: () => api(BASE, "invitation.decline", { id: i.id })
             .then(() => load()).catch((e) => toast(e.message)) }, "Decline")))),
       h("h3", { class: "sec" }, "Group chats"),
-      groups.length ? h("ul", { class: "list" }, groups.map((g) => {
-        const net = g.balances[g.me].net;
-        return h("li", {}, h("a", { href: `#g/${g.id}` }, groupAvatar(g.members),
-          h("span", { class: "name" }, g.name, h("small", {}, people(g).map((m) => (m.id === g.me ? "You" : m.name)).join(", "))),
-          net ? h("span", { class: "val " + (net > 0 ? "pos" : "neg") }, rupees(Math.abs(net)), h("small", {}, net > 0 ? "you're owed" : "you owe")) : null));
-      })) : h("p", { class: "intro" }, "No groups yet. Start one, or wait for someone to add you.")),
-    h("div", { class: "bottom" }, h("a", { class: "btn", href: "#new" }, "New group")));
+      groups.length ? [h("ul", { class: "list groups" }, groupRows()), noResults] : h("p", { class: "intro" }, "No groups yet. Start one, or wait for someone to add you.")),
+    h("div", { class: "tabbar" },
+      h("div", { class: "glassbar" },
+        h("a", { class: "tab on", href: "#" }, icon("home"), "Groups"),
+        h("a", { class: "tab", href: "#me" }, icon("person"), "Profile")),
+      h("a", { class: "fab", href: "#new", "aria-label": "New group" }, icon("plus"))));
 }
 
 // "Name your group", then Group info to add people. Groups people make run on trust: whoever is paid confirms it.
 function newGroupScreen() {
   const name = h("input", { class: "underline", type: "text", maxlength: 30, placeholder: "Enter group name", "aria-label": "Group name" });
-  const count = h("p", { class: "count" }, "0/30");
   const next = h("button", { class: "btn", type: "button", disabled: true }, "Next");
-  name.addEventListener("input", () => { count.textContent = `${name.value.length}/30`; next.disabled = !name.value.trim(); });
+  name.addEventListener("input", () => {
+    document.querySelector(".name-count")?.replaceChildren(`${name.value.length}/30`);
+    next.disabled = !name.value.trim();
+  });
   const go = async () => {
     if (next.disabled) return;
     next.disabled = true;
@@ -191,8 +215,11 @@ function newGroupScreen() {
   next.addEventListener("click", go);
   setTimeout(() => name.focus(), 50);
   return h("div", { class: "screen" }, topBar(backButton("#"), h("h1", {}, "Name your group")),
-    h("div", { class: "body" }, name, count, next,
-      h("p", { style: "margin-top:28px" }, "1 member"), h("div", { class: "members" }, h("div", {}, avatar(state.person), "You"))));
+    h("div", { class: "body" },
+      h("div", { class: "group-field" }, name),
+      h("p", { class: "name-count" }, `${name.value.length}/30`),
+      h("p", { style: "margin-top:28px" }, "1 member"), h("div", { class: "members" }, h("div", {}, avatar(state.person), "You"))),
+    h("div", { class: "bottom" }, next));
 }
 
 // Group info: who's in it; in groups people made, Add members (and remove, for whoever made it).
@@ -286,7 +313,7 @@ function meScreen() {
     return { sw, el: h("li", {}, h("label", { class: "switch-row" }, h("span", { class: `appbadge ${key}` }, app[0]),
       h("span", { class: "name" }, app), sw)) };
   });
-  return plainScreen("Your details", "#",
+  return plainScreen("Profile", "#",
     upiEditor({ base: BASE, name: p.name, upi: p.upi, checked: p.upi_checked, mine: true, upiLabel: "UPI ID (where people pay you)",
       onSave: async (name, upi, checked) => { await api(BASE, "me.update", { name, upi, upi_checked: checked }); toast("Saved"); await load(); } }),
     h("h3", { class: "sec" }, "UPI apps on this phone"), h("ul", { class: "list" }, rows.map((r) => r.el)),
@@ -297,7 +324,10 @@ function meScreen() {
     h("p", { class: "fine" }, "This is how JiPay knows it's you. To change it, ask the organiser."),
     h("h3", { class: "sec" }, "PIN"),
     h("label", { class: "field" }, "Current PIN", oldPin), h("label", { class: "field" }, "New PIN", pin), h("label", { class: "field" }, "New PIN again", pin2), change,
-    h("button", { class: "btn danger", style: "margin-top:28px", onclick: logout }, "Log out"));
+    h("div", { class: "danger-zone" },
+      h("p", { class: "fine" }, "Deleting removes your login. Your groups, expenses and history stay for everyone else, and your place in each group is handed to the organiser. Open money still has to be settled first."),
+      h("button", { class: "btn delete-account", onclick: deleteAccount }, "Delete account"),
+      h("button", { class: "btn danger", style: "margin-top:10px", onclick: logout }, "Log out")));
 }
 
 async function logout() {
@@ -307,11 +337,25 @@ async function logout() {
   render();
 }
 
+async function deleteAccount() {
+  const pin = prompt("Enter your PIN to delete your account. This cannot be undone. Your groups and history stay; your place goes to the organiser.");
+  if (pin === null) return;
+  try {
+    await api(BASE, "me.delete", { pin });
+  } catch (e) {
+    return toast(e.message);
+  }
+  state = null;
+  location.hash = "";
+  render();
+  toast("Account deleted");
+}
+
 function groupCtx(g) {
   const ctx = {
     base: BASE, admin: false, state: g, me: g.me, back: "#", appUrl: location.origin,
     path: (sub) => `#g/${g.id}` + (sub ? "/" + sub : ""),
-    menu: [["Group info", () => { location.hash = `#g/${g.id}/info`; }], ["Your details", () => { location.hash = "#me"; }]],
+    menu: [["Group info", () => { location.hash = `#g/${g.id}/info`; }], ["Profile", () => { location.hash = "#me"; }]],
     async act(action, body, done, after) {
       try {
         await api(BASE, action, { group: g.id, ...body });
@@ -378,6 +422,7 @@ async function load(quiet) {
   render();
 }
 
+syncThemeToggles();
 window.addEventListener("hashchange", render);
 // New messages and payments show up without a reload, as long as nothing is being typed or open.
 setInterval(() => {

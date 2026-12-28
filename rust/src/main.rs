@@ -817,9 +817,9 @@ fn do_get(ctx: &Arc<Ctx>, req: &Request) -> Response {
     }
     if let Some(name) = path.strip_prefix("/static/") {
         let allowed: &[&str] = if cfg.is_admin() {
-            &["style.css", "admin.js", "common.js"]
+            &["style.css", "admin.js", "common.js", "theme-init.js"]
         } else {
-            &["style.css", "member.js", "common.js", "icon-180.png", "icon-192.png", "icon-512.png"]
+            &["style.css", "member.js", "common.js", "theme-init.js", "icon-180.png", "icon-192.png", "icon-512.png"]
         };
         if allowed.contains(&name) {
             return serve_file(cfg, name);
@@ -901,7 +901,7 @@ const OPEN_ACTIONS: &[&str] = &[
     "invite.signup", "invite.login",
 ];
 const PERSON_ACTIONS: &[&str] = &[
-    "me.update", "pin.change", "group.create", "invite.join", "invitation.accept",
+    "me.update", "me.delete", "pin.change", "group.create", "invite.join", "invitation.accept",
     "invitation.decline", "people.list",
 ];
 const GROUP_ACTIONS: &[&str] = &[
@@ -1311,6 +1311,10 @@ fn person_action(
                 conn, person.id, get_str(b, "name"), get_str(b, "upi"),
                 get_bool(b, "upi_checked"), None, apps.as_deref(),
             )?;
+            Ok(json!({"ok": true}))
+        }
+        "me.delete" => {
+            db::delete_person(conn, person.id, get_str(b, "pin").unwrap_or(""))?;
             Ok(json!({"ok": true}))
         }
         "pin.change" => unreachable!(), // handled in do_post with cookie token
