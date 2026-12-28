@@ -1,9 +1,9 @@
 //! split web server (Rust port of server/split-server.py). One binary, two roles,
 //! each run as its own container (SPLIT_ROLE):
 //!
-//!   admin   REDACTED-HOSTNAME, tailnet only, behind Caddy's login.
+//!   admin   organiser pages, kept private behind a reverse-proxy login.
 //!             GET  /  GET /api/state  POST /api/<action>   (see ADMIN_ACTIONS)
-//!   public  REDACTED-HOSTNAME through the Cloudflare Tunnel.
+//!   public  member pages, behind a tunnel or reverse proxy.
 //!             GET  / /join/<code> /g/<invite> /m/<token> /pin/<reset>   the app page
 //!             GET  /api/state                          the logged-in person and their groups
 //!             POST /api/<action>                       OPEN / PERSON / GROUP actions
@@ -51,15 +51,9 @@ impl Config {
         let site = std::env::var("SPLIT_SITE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("site"));
-        let origin = std::env::var("SPLIT_ORIGIN").unwrap_or_else(|_| {
-            if role == "admin" {
-                "https://REDACTED-HOSTNAME".into()
-            } else {
-                "https://REDACTED-HOSTNAME".into()
-            }
-        });
+        let origin = std::env::var("SPLIT_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8078".into());
         let public_base =
-            std::env::var("SPLIT_PUBLIC_BASE").unwrap_or_else(|_| "https://REDACTED-HOSTNAME".into());
+            std::env::var("SPLIT_PUBLIC_BASE").unwrap_or_else(|_| "http://127.0.0.1:8079".into());
         let bind = std::env::var("SPLIT_BIND").unwrap_or_else(|_| "127.0.0.1:8078".into());
         Config { role, db_path, site, origin, public_base, bind }
     }

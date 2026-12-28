@@ -140,7 +140,7 @@ function peopleScreen(g) {
     const legacy = !m.person_id;
     const actions = [];
     if (legacy) {
-      actions.push(["Send setup link", () => shareOrCopy(`Set up your JiPay account for ${g.name}, then just open REDACTED-HOSTNAME: ${m.link}`)]);
+      actions.push(["Send setup link", () => shareOrCopy(`Set up your JiPay account for ${g.name}, then just open this app: ${m.link}`)]);
       actions.push(["Edit name and UPI ID", () => {
         const sheet = openSheet();
         fill(sheet.box, h("h2", {}, m.name), upiEditor({ base: BASE, name: m.name, upi: m.upi, checked: m.upi_checked, bankName: m.bank_name,

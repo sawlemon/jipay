@@ -1,4 +1,4 @@
-// The public app at REDACTED-HOSTNAME. Signed-out: log in (phone + PIN), sign up (/join/<code>), join a
+// The public member app. Signed-out: log in (phone + PIN), sign up (/join/<code>), join a
 // group from its invite link (/g/<token>, signing up or logging in on the way), set up
 // an account from an old per-group link (/m/<token>), or set a new PIN (/pin/<token>). Signed-in: your
 // groups, each with the group screens from common.js, and Your details.
@@ -117,7 +117,7 @@ async function claimScreen(token) {
   }
   const f = accountFields();
   return plainScreen("Set up your account", null,
-    h("p", { class: "fine" }, `You're in ${info.group}. Add your phone number and a PIN, and from now on just open REDACTED-HOSTNAME. ` +
+    h("p", { class: "fine" }, `You're in ${info.group}. Add your phone number and a PIN, and from now on just open this app. ` +
       "If you already have an account with this number, use your existing PIN."),
     upiEditor({ base: BASE, mine: true, alwaysSave: true, name: info.name, upi: info.upi, checked: info.upi_checked, upiLabel: "UPI ID (where people pay you)",
       saveLabel: "Continue", extra: f.el,

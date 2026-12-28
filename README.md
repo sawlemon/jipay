@@ -4,11 +4,6 @@ Bill splitting with UPI settle-up. One small Rust binary serves a phone-first
 web app from `site/`; all data lives in one SQLite file (`split.db`, same format
 as the previous Python deployment).
 
-Live deployments:
-
-- Member app: https://REDACTED-HOSTNAME/
-- Organiser admin: https://REDACTED-HOSTNAME/ (tailnet only, behind Caddy login)
-
 ## Screenshots
 
 All screenshots use synthetic sample data (Sample User, Priya Sample, and
